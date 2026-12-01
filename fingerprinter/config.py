@@ -30,13 +30,21 @@ class ScyllaConfig(_Section):
     replication_factor: int = 1
     local_dc: str | None = None
     request_timeout_s: float = 20.0
+    username: str | None = None
+    password: str | None = Field(default=None, repr=False)
+    tls_enabled: bool = False
+    tls_ca_file: str | None = None
+    """CA bundle for the server certificate. Verification (CERT_REQUIRED + hostname/IP check) is always on when TLS is
+    enabled; there is deliberately no switch to turn it off."""
 
 
 class RedisConfig(_Section):
     host: str = "127.0.0.1"
     port: int = 6379
     db: int = 0
-    password: str | None = None
+    username: str | None = None
+    """ACL user (Redis 6+). Without it a password is sent for the ``default`` user, which an ACL deployment disables."""
+    password: str | None = Field(default=None, repr=False)
     prefix: str = "fp:"
     stream_prefix: str = "events:"
     socket_timeout_s: float = 10.0

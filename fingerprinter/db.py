@@ -10,6 +10,7 @@ writes and reads are LOCAL_QUORUM (identical meaning at RF=1 and RF=3).
 
 from __future__ import annotations
 
+import ssl
 import threading
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from cassandra import (
     WriteFailure,
     WriteTimeout,
 )
+from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import EXEC_PROFILE_DEFAULT, Cluster, ExecutionProfile, NoHostAvailable
 from cassandra.policies import DCAwareRoundRobinPolicy, TokenAwarePolicy
 from cassandra.query import PreparedStatement, dict_factory
@@ -48,6 +50,31 @@ class LwtResult:
     row: dict[str, Any]
 
 
+def auth_provider(cfg: ScyllaConfig) -> PlainTextAuthProvider | None:
+    """Password authentication when a username is configured, else none (an open dev node)."""
+    if cfg.username is None:
+        return None
+    return PlainTextAuthProvider(username=cfg.username, password=cfg.password or "")
+
+
+def build_ssl_context(cfg: ScyllaConfig) -> ssl.SSLContext | None:
+    """Verifying client context (CERT_REQUIRED + hostname/IP check), or None for plaintext.
+
+    No switch exists to turn verification off: a mis-issued certificate is fixed by reissuing it.
+    """
+    if not cfg.tls_enabled:
+        return None
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.check_hostname = True
+    if cfg.tls_ca_file is not None:
+        context.load_verify_locations(cafile=cfg.tls_ca_file)
+    else:
+        context.load_default_certs()
+    return context
+
+
 class Db:
     def __init__(self, cluster: Cluster, session: Any, keyspace: str) -> None:
         self._cluster = cluster
@@ -68,6 +95,8 @@ class Db:
             port=cfg.port,
             execution_profiles={EXEC_PROFILE_DEFAULT: profile},
             protocol_version=4,
+            auth_provider=auth_provider(cfg),
+            ssl_context=build_ssl_context(cfg),
         )
         try:
             session = cluster.connect()
@@ -250,12 +279,15 @@ TABLES: Sequence[str] = (
 
 def migrate(db: Db, replication_factor: int = 1) -> None:
     """Create the keyspace (tablets off) and tables; idempotent."""
-    db.ddl(
-        "CREATE KEYSPACE IF NOT EXISTS {ks} WITH replication = "
-        "{{'class': 'NetworkTopologyStrategy', 'replication_factor': "
-        + str(int(replication_factor))
-        + "}} AND tablets = {{'enabled': false}}"
-    )
+    # Skipped when the keyspace exists: CREATE KEYSPACE needs a privilege a least-privilege migrator role lacks,
+    # even with IF NOT EXISTS (same fix as the crawler2 migrator).
+    if db.one("SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?", db.keyspace) is None:
+        db.ddl(
+            "CREATE KEYSPACE IF NOT EXISTS {ks} WITH replication = "
+            "{{'class': 'NetworkTopologyStrategy', 'replication_factor': "
+            + str(int(replication_factor))
+            + "}} AND tablets = {{'enabled': false}}"
+        )
     for cql in TABLES:
         db.ddl(cql)
     for table, column, kind in COLUMNS:
