@@ -1,0 +1,62 @@
+# A host that only ADDS ENCODER CAPACITY to an existing deployment (distributed setup).
+#
+#   cp .env.worker.example .env      # point it at the central host's Redis / Scylla / MinIO and give THIS host an id
+#   docker compose -f docker-compose.worker.yml up -d                       # CPU
+#   docker compose -f docker-compose.worker.yml -f docker-compose.worker.gpu.yml up -d     # with a GPU (the override adds the device)
+#
+# The image must be the SAME build as on the other hosts (runtime profile rt-1: a different torch/ffmpeg/model is refused, exit 78).
+# This file does not run `init`: the central host did that.  Several workers on different hosts share one queue; correctness comes from
+# Scylla/Redis leases, not from anything local (docs/v2-encoder.md).
+x-fp: &fp
+  build:
+    context: .
+    dockerfile: docker/app/Dockerfile
+    additional_contexts:
+      contracts: ${CONTRACTS_DIR:-../crawler2/contracts}
+    args:
+      GIT_REVISION: ${GIT_REVISION:-unknown}
+  image: ${FP_IMAGE:-localhost/fingerprinter-app:dev}
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  stop_grace_period: 100s
+  tmpfs: ["/tmp:size=256m,mode=1777"]
+
+services:
+  encoder:
+    <<: *fp
+    command: ["run", "${FP_WORKER_ROLES:-encoder}"]
+    hostname: ${FP_HOST_ID:?set FP_HOST_ID to a unique id for this host (it names the host GPU lease)}
+    mem_limit: ${FP_ENCODER_MEM:-6g}
+    cpus: ${FP_ENCODER_CPUS:-4}
+    environment:
+      FINGERPRINTER_SCYLLA__CONTACT_POINTS: ${FP_SCYLLA_HOST:?central Scylla address}
+      FINGERPRINTER_SCYLLA__PORT: ${FP_SCYLLA_PORT:-9042}
+      FINGERPRINTER_SCYLLA__KEYSPACE: ${FP_KEYSPACE:-fingerprinter}
+      FINGERPRINTER_SCYLLA__USERNAME: ${FP_SCYLLA_USERNAME:-}
+      FINGERPRINTER_SCYLLA__PASSWORD: ${FP_SCYLLA_PASSWORD:-}
+      FINGERPRINTER_SCYLLA__TLS_ENABLED: ${FP_SCYLLA_TLS:-false}
+      FINGERPRINTER_REDIS__HOST: ${FP_REDIS_HOST:?central Redis address}
+      FINGERPRINTER_REDIS__PORT: ${FP_REDIS_PORT:-6379}
+      FINGERPRINTER_REDIS__USERNAME: ${FP_REDIS_USERNAME:-}
+      FINGERPRINTER_REDIS__PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      FINGERPRINTER_REDIS__PREFIX: ${FP_REDIS_PREFIX:-fp:}
+      FINGERPRINTER_MINIO__ENDPOINT: ${FP_MINIO_ENDPOINT:?central MinIO host:port}
+      FINGERPRINTER_MINIO__ACCESS_KEY: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER}
+      FINGERPRINTER_MINIO__SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+      FINGERPRINTER_MINIO__SECURE: ${FP_MINIO_SECURE:-false}
+      FINGERPRINTER_MINIO__REPRESENTATIONS_BUCKET: ${FP_BUCKET_REPRESENTATIONS:-fingerprinter-representations}
+      FINGERPRINTER_MINIO__TARGETS_BUCKET: ${FP_BUCKET_TARGETS:-fingerprinter-targets}
+      FINGERPRINTER_INDEX__URL: ${FP_QDRANT_URL:-}
+      FINGERPRINTER_INDEX__API_KEY: ${QDRANT_API_KEY:-}
+      FINGERPRINTER_HOST_ID: ${FP_HOST_ID}
+      FP_ROLES: ${FP_WORKER_ROLES:-encoder}
+      FP_DEVICE: ${FP_DEVICE:-auto}
+      FP_STATUS_TOKEN: ${FP_STATUS_TOKEN:-}
+    ports: ["${FP_STATUS_BIND:-127.0.0.1}:${FP_STATUS_HOST_PORT:-19121}:9121"]
+    volumes: [scratch:/var/lib/fingerprinter/scratch]
+
+volumes:
+  scratch:

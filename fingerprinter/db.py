@@ -24,6 +24,7 @@ from cassandra import (
     WriteFailure,
     WriteTimeout,
 )
+from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import EXEC_PROFILE_DEFAULT, Cluster, ExecutionProfile, NoHostAvailable
 from cassandra.policies import DCAwareRoundRobinPolicy, TokenAwarePolicy
 from cassandra.query import PreparedStatement, dict_factory
@@ -63,11 +64,26 @@ class Db:
             request_timeout=cfg.request_timeout_s,
             row_factory=dict_factory,
         )
+        extra: dict[str, Any] = {}
+        if cfg.username is not None or cfg.password is not None:
+            if not (cfg.username and cfg.password):
+                raise StorageUnavailableError("scylla.username and scylla.password go together")
+            extra["auth_provider"] = PlainTextAuthProvider(cfg.username, cfg.password)
+        if cfg.tls_enabled:
+            import ssl
+
+            ctx = ssl.create_default_context(cafile=cfg.tls_ca_file)
+            # a private CA without a configured server name: the chain is still verified (CERT_REQUIRED), only the name match is skipped
+            ctx.check_hostname = bool(cfg.tls_server_name or cfg.tls_ca_file is None)
+            extra["ssl_context"] = ctx
+            if cfg.tls_server_name:
+                extra["ssl_options"] = {"server_hostname": cfg.tls_server_name}
         cluster = Cluster(
             contact_points=cfg.contact_points,
             port=cfg.port,
             execution_profiles={EXEC_PROFILE_DEFAULT: profile},
             protocol_version=4,
+            **extra,
         )
         try:
             session = cluster.connect()

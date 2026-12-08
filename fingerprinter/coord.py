@@ -109,6 +109,7 @@ class Coord:
             host=cfg.host,
             port=cfg.port,
             db=cfg.db,
+            username=cfg.username,
             password=cfg.password,
             socket_timeout=cfg.socket_timeout_s,
             socket_connect_timeout=cfg.socket_timeout_s,

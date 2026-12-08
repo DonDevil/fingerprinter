@@ -1,0 +1,15 @@
+*
+!requirements-p9.lock
+!fingerprinter/
+!acquisition/
+!embedding/
+!matching/
+!target/
+!work_queue/
+!integration/
+!worker/
+!docker/app/fpctl.py
+!benchmarks/p10-index/results/tune-eval.json
+**/__pycache__
+**/*.pyc
+**/.pytest_cache

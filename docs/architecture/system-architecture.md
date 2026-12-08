@@ -422,8 +422,10 @@ its URL frontier (`crawler:*` namespace) and its media evidence store
 (`evidence:*` namespace), and states plainly that fingerprinting is "not
 implemented in this repository. It is a separate, not-yet-built project."
 
-**This repository is that separate project — but the two are not wired
-together today.** Specifically:
+> **Reconciled 2026-12-04:** the "not wired together" text in this section describes the situation when it was written (Phase 12). The bridge now exists in the crawler repository (`bridge/main.py`, Phase 4; `bridge/result_consumer_main.py`, Phase 5) and reaches the V1 worker described here. The analysis below is kept for its reasoning.
+
+**This repository is that separate project — and (as originally written) the two were not wired
+together.** Specifically:
 
 - The crawler's own evidence store maintains its own fingerprint-job
   queue (`evidence:jobs:queue`, a Redis ZSET with Lua-scripted

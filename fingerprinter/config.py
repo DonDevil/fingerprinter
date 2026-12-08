@@ -30,12 +30,21 @@ class ScyllaConfig(_Section):
     replication_factor: int = 1
     local_dc: str | None = None
     request_timeout_s: float = 20.0
+    username: str | None = None
+    """PasswordAuthenticator role (Control Center provisions Scylla with authentication). None = unauthenticated, as before."""
+    password: str | None = None
+    tls_enabled: bool = False
+    tls_ca_file: str | None = None
+    """PEM bundle that signed the server certificate (None = system trust store)."""
+    tls_server_name: str | None = None
 
 
 class RedisConfig(_Section):
     host: str = "127.0.0.1"
     port: int = 6379
     db: int = 0
+    username: str | None = None
+    """Redis 6+ ACL user. None = the default user (password only), as before."""
     password: str | None = None
     prefix: str = "fp:"
     stream_prefix: str = "events:"

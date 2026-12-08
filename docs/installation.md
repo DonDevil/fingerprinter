@@ -188,7 +188,7 @@ If the model weights described above are not yet cached, the tests that
 exercise `DINOv2EmbeddingEngine` will fail with `ModelLoadError` — that
 failure is expected and tells you exactly what step to go back to.
 
-A full `269 passed, 0 failed` run (this repository's current baseline —
+A full V1 run (`453 passed, 0 failed` on 2026-12-04; formerly recorded as 269) (this repository's current baseline —
 see `docs/development.md`) is the signal that acquisition, embedding,
 matching, target caching, the Redis job contract, and the worker
 observability layer are all wired correctly in your environment.

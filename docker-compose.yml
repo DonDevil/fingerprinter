@@ -1,0 +1,262 @@
+# Fingerprinter stack. See docs/docker.md.
+#
+#   cp .env.example .env            # set the passwords; nothing here has a default secret
+#   docker compose build
+#   docker compose up -d            # COMPOSE_PROFILES in .env picks the shape (below)
+#
+# Shapes (COMPOSE_PROFILES, comma separated):
+#   backends   Redis, Scylla, MinIO, Qdrant bundled in this file (leave it out to use existing ones: set the FP_*_HOST / *_ENDPOINT values in .env)
+#   single     ONE fingerprinter container running every role (intake, scheduler, encoder, reconciler, matcher): the self-hosted default
+#   split      one container per role, each scalable; the encoder is the one you run many of
+#   gpu        NOT a profile: add `-f docker-compose.gpu.yml` to give the encoder the GPU
+# A host that only adds encoder capacity to an existing deployment uses docker-compose.worker.yml instead.
+#
+# All fingerprinter containers: non-root (10001), read-only root filesystem, no capabilities, no-new-privileges, a tmpfs /tmp, one scratch volume,
+# a status/metrics port published to loopback only.  The backends follow crawler2's hardening notes where the image allows it.
+
+x-fp: &fp
+  build:
+    context: .
+    dockerfile: docker/app/Dockerfile
+    additional_contexts:
+      contracts: ${CONTRACTS_DIR:-../crawler2/contracts}
+    args:
+      GIT_REVISION: ${GIT_REVISION:-unknown}
+  image: ${FP_IMAGE:-localhost/fingerprinter-app:dev}
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  stop_grace_period: 100s   # > FINGERPRINTER_ENCODER__SHUTDOWN_GRACE_S (60) + FP_STOP_GRACE_S slack: the encoder drains in-flight attempts
+  networks: [backend]
+  tmpfs:
+    - /tmp:size=256m,mode=1777
+  depends_on:
+    init:
+      condition: service_completed_successfully
+      required: false
+
+# One value per setting, in the fingerprinter's own variable names (docs/docker.md lists them).  Empty values are dropped by fpctl.
+x-fp-env: &fp-env
+  FINGERPRINTER_SCYLLA__CONTACT_POINTS: ${FP_SCYLLA_HOST:-scylla}
+  FINGERPRINTER_SCYLLA__PORT: ${FP_SCYLLA_PORT:-9042}
+  FINGERPRINTER_SCYLLA__KEYSPACE: ${FP_KEYSPACE:-fingerprinter}
+  FINGERPRINTER_SCYLLA__REPLICATION_FACTOR: ${FP_SCYLLA_RF:-1}
+  FINGERPRINTER_SCYLLA__USERNAME: ${FP_SCYLLA_USERNAME:-}
+  FINGERPRINTER_SCYLLA__PASSWORD: ${FP_SCYLLA_PASSWORD:-}
+  FINGERPRINTER_SCYLLA__TLS_ENABLED: ${FP_SCYLLA_TLS:-false}
+  FINGERPRINTER_REDIS__HOST: ${FP_REDIS_HOST:-redis}
+  FINGERPRINTER_REDIS__PORT: ${FP_REDIS_PORT:-6379}
+  FINGERPRINTER_REDIS__USERNAME: ${FP_REDIS_USERNAME:-}
+  FINGERPRINTER_REDIS__PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+  FINGERPRINTER_REDIS__PREFIX: ${FP_REDIS_PREFIX:-fp:}
+  FINGERPRINTER_MINIO__ENDPOINT: ${FP_MINIO_ENDPOINT:-minio:9000}
+  FINGERPRINTER_MINIO__ACCESS_KEY: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+  FINGERPRINTER_MINIO__SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+  FINGERPRINTER_MINIO__SECURE: ${FP_MINIO_SECURE:-false}
+  FINGERPRINTER_MINIO__REPRESENTATIONS_BUCKET: ${FP_BUCKET_REPRESENTATIONS:-fingerprinter-representations}
+  FINGERPRINTER_MINIO__TARGETS_BUCKET: ${FP_BUCKET_TARGETS:-fingerprinter-targets}
+  FINGERPRINTER_INDEX__URL: ${FP_QDRANT_URL:-http://qdrant:6333}
+  FINGERPRINTER_INDEX__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
+  FINGERPRINTER_INDEX__INSTANCE: ${FP_INDEX_INSTANCE:-self-host}
+  FINGERPRINTER_INDEX__COLLECTION_PREFIX: ${FP_COLLECTION_PREFIX:-fp}
+  FINGERPRINTER_HOST_ID: ${FP_HOST_ID:-}
+  FP_DEVICE: ${FP_DEVICE:-auto}
+  FP_STATUS_TOKEN: ${FP_STATUS_TOKEN:-}
+  FP_INTAKE_INIT: ${FP_INTAKE_INIT:-from-start}
+  FP_ENABLE_MATCHER: ${FP_ENABLE_MATCHER:-1}
+
+services:
+  # ---------------------------------------------------------------- backends (profile "backends")
+  redis:
+    profiles: [backends]
+    image: docker.io/library/redis:7.4.2-alpine@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "768mb", "--maxmemory-policy", "noeviction", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    mem_limit: 1g
+    user: redis
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]
+    volumes: [redis-data:/data]
+    ports: ["${BACKEND_BIND:-127.0.0.1}:${REDIS_HOST_PORT:-26379}:6379"]
+    networks: [backend]
+
+  scylla:
+    profiles: [backends]
+    image: docker.io/scylladb/scylla:6.2.3@sha256:a9d904089abe9a4f8b5b893ebb5b5bf8b5a1bd0dc6658921cf05f89d3712289c
+    command: ["--smp", "2", "--memory", "1400M", "--reserve-memory", "512M", "--overprovisioned", "1", "--developer-mode", "1"]
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh \"$$(hostname -i)\" -e 'SELECT release_version FROM system.local'"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: 2.0
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    volumes: [scylla-data:/var/lib/scylla]
+    ports: ["${BACKEND_BIND:-127.0.0.1}:${SCYLLA_HOST_PORT:-29042}:9042"]
+    networks: [backend]
+
+  minio:
+    profiles: [backends]
+    image: docker.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 512m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=64m"]
+    volumes: [minio-data:/data]
+    ports: ["${BACKEND_BIND:-127.0.0.1}:${MINIO_HOST_PORT:-29000}:9000"]
+    networks: [backend]
+
+  qdrant:
+    profiles: [backends]
+    # qdrant/qdrant:v1.15.1, the digest the fingerprinter's own index stack pins (deploy/qdrant/compose.yaml)
+    image: docker.io/qdrant/qdrant@sha256:d122138f76868edba68d36cb0833139c1d1761f00f09e48e61f8314196e6a4c6
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env}
+      QDRANT__TELEMETRY_DISABLED: "true"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+    mem_limit: 1536m
+    memswap_limit: 1536m   # the index's measured memory ceiling (docs/p10-matcher.md): no swap
+    cpus: 2
+    volumes: [qdrant-data:/qdrant/storage]
+    ports: ["${BACKEND_BIND:-127.0.0.1}:${QDRANT_HOST_PORT:-26333}:6333"]
+    networks: [backend]
+
+  # ---------------------------------------------------------------- one-shot bootstrap (idempotent: safe on every `up`)
+  init:
+    <<: *fp
+    profiles: [single, split, init]
+    command: ["init"]
+    restart: "no"
+    depends_on: {}
+    mem_limit: 4g
+    environment:
+      <<: *fp-env
+      FP_REQUIRE_INDEX: ${FP_ENABLE_MATCHER:-1}
+    volumes: [scratch-init:/var/lib/fingerprinter/scratch]
+
+  # ---------------------------------------------------------------- shape "single"
+  fingerprinter:
+    <<: *fp
+    profiles: [single]
+    command: ["run", "${FP_SINGLE_ROLES:-full}"]
+    hostname: ${FP_HOST_ID:-fp-1}
+    mem_limit: ${FP_SINGLE_MEM:-8g}
+    cpus: ${FP_SINGLE_CPUS:-4}
+    environment:
+      <<: *fp-env
+      FP_ROLES: ${FP_SINGLE_ROLES:-full}
+    ports: ["127.0.0.1:${FP_STATUS_HOST_PORT:-19121}:9121"]
+    volumes: [scratch-single:/var/lib/fingerprinter/scratch]
+
+  # ---------------------------------------------------------------- shape "split"
+  intake:
+    <<: *fp
+    profiles: [split]
+    command: ["run", "intake"]
+    mem_limit: 1g
+    cpus: 1
+    environment: {<<: *fp-env, FP_ROLES: intake}
+    ports: ["127.0.0.1:${FP_INTAKE_STATUS_PORT:-19122}:9121"]
+    volumes: [scratch-intake:/var/lib/fingerprinter/scratch]
+
+  scheduler:
+    <<: *fp
+    profiles: [split]
+    command: ["run", "scheduler"]
+    mem_limit: 1g
+    cpus: 1
+    environment: {<<: *fp-env, FP_ROLES: scheduler}
+    ports: ["127.0.0.1:${FP_SCHEDULER_STATUS_PORT:-19123}:9121"]
+    volumes: [scratch-scheduler:/var/lib/fingerprinter/scratch]
+
+  reconciler:
+    <<: *fp
+    profiles: [split]
+    command: ["run", "reconciler"]
+    mem_limit: 1g
+    cpus: 1
+    environment: {<<: *fp-env, FP_ROLES: reconciler}
+    ports: ["127.0.0.1:${FP_RECONCILER_STATUS_PORT:-19124}:9121"]
+    volumes: [scratch-reconciler:/var/lib/fingerprinter/scratch]
+
+  encoder:
+    <<: *fp
+    profiles: [split]
+    command: ["run", "encoder"]
+    hostname: ${FP_HOST_ID:-fp-encoder-1}
+    mem_limit: ${FP_ENCODER_MEM:-6g}   # max_rss_bytes is 4 GiB: above it the encoder exits 75 by design
+    cpus: ${FP_ENCODER_CPUS:-4}
+    environment: {<<: *fp-env, FP_ROLES: encoder}
+    ports: ["127.0.0.1:${FP_ENCODER_STATUS_PORT:-19125}:9121"]
+    volumes: [scratch-encoder:/var/lib/fingerprinter/scratch]
+
+  matcher:
+    <<: *fp
+    profiles: [split]
+    command: ["run", "matcher"]
+    mem_limit: 2g
+    cpus: 2
+    environment: {<<: *fp-env, FP_ROLES: matcher}
+    ports: ["127.0.0.1:${FP_MATCHER_STATUS_PORT:-19126}:9121"]
+    volumes: [scratch-matcher:/var/lib/fingerprinter/scratch]
+
+  matcher-reconcile:
+    <<: *fp
+    profiles: [split]
+    command: ["run", "matcher-reconcile"]
+    mem_limit: 1g
+    cpus: 1
+    environment: {<<: *fp-env, FP_ROLES: matcher-reconcile}
+    ports: ["127.0.0.1:${FP_MATCHER_RECONCILE_STATUS_PORT:-19127}:9121"]
+    volumes: [scratch-matcher-reconcile:/var/lib/fingerprinter/scratch]
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  redis-data:
+  scylla-data:
+  minio-data:
+  qdrant-data:
+  scratch-init:
+  scratch-single:
+  scratch-intake:
+  scratch-scheduler:
+  scratch-reconciler:
+  scratch-encoder:
+  scratch-matcher:
+  scratch-matcher-reconcile:

@@ -177,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911, PLR0912, PLR09
         _out(json.loads(RuntimeFingerprint.capture(args.device).to_json()), True)
         return 0
     svc = Services.connect(settings, role=args.tool, migrate_schema=args.tool == "migrate")
-    if settings.metrics_port and getattr(args, "cmd", None) == "run":
+    if settings.metrics_port and (getattr(args, "cmd", None) == "run" or (args.tool == "matcher" and args.cmd == "reconcile")):
         from prometheus_client import start_http_server
 
         start_http_server(settings.metrics_port)

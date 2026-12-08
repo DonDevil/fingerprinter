@@ -1,0 +1,16 @@
+# GPU override for docker-compose.worker.yml: docker compose -f docker-compose.worker.yml -f docker-compose.worker.gpu.yml up -d
+# Needs the NVIDIA driver and the NVIDIA Container Toolkit. One GPU encoder per host (a second one exits 73 by design).
+# On this host run `docker compose -f docker-compose.worker.yml -f docker-compose.worker.gpu.yml run --rm encoder init` once if the central
+# `init` never saw a GPU: it runs the CUDA golden check that admits the cuda variant of the runtime profile.
+services:
+  encoder:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu, utility, compute]
+    environment:
+      FP_DEVICE: cuda
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility

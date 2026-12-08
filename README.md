@@ -78,17 +78,17 @@ old/            Pre-Redis-architecture prototype — research/reference only,
 
 ## Relationship to the crawler
 
-The crawler is a **separate repository** (`/home/darkdevil/Desktop/
-anti_piracy/crawler` in this project's layout), with its own git history
-and its own installation/usage docs. It discovers candidate URLs and
-records media evidence; this repository consumes fingerprint jobs and
-determines matches. **The two are not wired together today** — this
-repository exposes `integration.submission.FingerprintJobSubmitter` as
-the intended submission API for any producer (crawler or otherwise), but
-no bridge component that drains the crawler's own evidence-job queue and
-calls it currently exists in either repository. See
-[`docs/architecture/system-architecture.md`, §9](docs/architecture/system-architecture.md#9-relationship-to-the-crawler-repository)
-for the full detail and the reasoning behind this boundary.
+The crawler is a **separate repository** (`../crawler` in this project's layout), with its own git history
+and its own installation/usage docs. It discovers candidate URLs and records media evidence; this repository
+consumes fingerprint jobs and determines matches. **They are wired together (reconciled 2026-12-04):** the
+crawler repository contains the bridge this document previously described as missing --
+`python -m bridge.main` forwards `evidence:jobs:queue` entries onto this repository's
+`fingerprint:jobs:stream:{priority}` contract (Phase 4), and `python -m bridge.result_consumer_main` reads
+`fingerprint:results:stream:{priority}` back and completes the crawler-side job (Phase 5). This repository
+still exposes `integration.submission.FingerprintJobSubmitter` as the submission API for any other producer.
+The bridge only reaches the **V1 worker**; Crawler V2 talks to the V2 encoder through the shared
+`antipiracy-contracts` events instead (see "V2 encoder package" below). See
+[`docs/architecture/system-architecture.md`, §9](docs/architecture/system-architecture.md#9-relationship-to-the-crawler-repository).
 
 ## Current status
 
@@ -145,7 +145,7 @@ redis-server --daemonize yes
 redis-cli ping   # -> PONG
 
 # 3. Verify the install
-python -m pytest -q   # expect: 269 passed
+python -m pytest -q --ignore=tests/v2 --ignore=tests/p10   # V1 suite; expect: 453 passed (needs a disposable Redis on :16380)
 
 # 4. Start a worker
 export REDIS_URL=redis://localhost:6379/0
@@ -154,6 +154,14 @@ python -m worker.main
 
 See [`docs/usage.md`](docs/usage.md) for registering a target, submitting
 a synthetic job, and inspecting Redis/worker state.
+
+## Docker
+
+The whole fingerprinter (V2 encoder roles, P10 matcher, V1 worker) runs from one image, `fingerprinter-app`
+(`docker/app/Dockerfile`, entrypoint `docker/app/fpctl.py`): self-hosted on one machine
+(`docker-compose.yml`), split into one container per role, with extra encoder hosts
+(`docker-compose.worker.yml`, optional GPU) and managed by Control Center's host agent and Master Control. Build,
+shapes, configuration, status/metrics and limits: [`docs/docker.md`](docs/docker.md).
 
 ## Installation
 
@@ -173,7 +181,7 @@ a worker's run-record JSON: [`docs/usage.md`](docs/usage.md).
 python -m pytest -q
 ```
 
-Current baseline: **269 passed, 0 failed, 0 skipped**. Requires a
+V1 baseline, re-run 2026-12-04 on a disposable Redis (`--ignore=tests/v2 --ignore=tests/p10`): **453 passed, 0 failed, 0 skipped** (the earlier "269" figure predates the integration, target-eager-build and observability work). The V2 (`tests/v2`) and P10 (`tests/p10`) suites additionally need `antipiracy-contracts` installed from `../crawler2/contracts`; see `docs/v2-encoder.md` and `docs/p10-matcher.md`. Requires a
 reachable Redis (test database 15 by default), `ffmpeg`/`ffprobe` on
 `PATH`, and cached DINOv2 model weights — see
 [`docs/development.md`](docs/development.md#how-to-run-tests).
@@ -221,7 +229,8 @@ yet: [`docs/benchmarks.md`](docs/benchmarks.md).
 - GPU (`EMBEDDING_DEVICE=cuda`) execution is implemented and correct by
   code inspection but has never been run against real CUDA hardware in
   this project's own benchmarking — no GPU performance numbers exist.
-- No bridge exists yet to consume the crawler's own evidence-job queue —
+- The crawler-to-V1 bridge lives in the crawler repository (`bridge/`), not here; it has been validated
+  against a real V1 worker (delivery and claim) but not under sustained production load —
   see [Relationship to the crawler](#relationship-to-the-crawler).
 - Backpressure/idempotency defaults (`DEFAULT_MAX_OUTSTANDING_JOBS`,
   submission-marker TTL) are provisional, not load-tested against real
@@ -244,14 +253,14 @@ called production-validated merely because its unit tests pass.
 | Media acquisition | IMPLEMENTED (scheme allowlist, size/redirect bounds, ffprobe validation) | VALIDATED (automated tests against real fixtures) | — | [system-architecture.md §5](docs/architecture/system-architecture.md#5-matching-pipeline-detail) |
 | SSRF protection | IMPLEMENTED (resolved-address validation on every hop; default-created sessions pin connections to validated addresses) | VALIDATED by deterministic regression tests, including a scripted DNS-rebinding attempt against a local server; not live external-network validation | Caller-supplied sessions are not pinned; private-network opt-out disables the guard and pinning | [system-architecture.md §7](docs/architecture/system-architecture.md#7-ssrf-outbound-fetch-security) |
 | DINOv2 embedding (CPU) | IMPLEMENTED | VALIDATED (automated tests, benchmarked) | — | [system-architecture.md §5](docs/architecture/system-architecture.md#5-matching-pipeline-detail), [benchmarks.md](docs/benchmarks.md) |
-| DINOv2 embedding (GPU) | IMPLEMENTED (device selection + inference hygiene, correct by code inspection) | **REQUIRES GPU VALIDATION** — no benchmark or correctness run against real CUDA hardware exists in this repo | Run against real GPU hardware, capture benchmark numbers | [installation.md](docs/installation.md#optional-gpu-setup), [benchmarks.md](docs/benchmarks.md#gpu-benchmarking) |
+| DINOv2 embedding (GPU) | IMPLEMENTED (device selection + inference hygiene). The **V2 encoder** has real-GPU evidence (P9: GPU FP32 6.59× CPU FP32 on RTX 2050, CUDA-vs-CPU cosine 1.0 on C-PREC; 9.02× on RTX 3050). | **V1 worker path: REQUIRES GPU VALIDATION** — no V1-specific CUDA run exists; V2: validated for FP32 (FP16 gated) | Run against real GPU hardware, capture benchmark numbers | [installation.md](docs/installation.md#optional-gpu-setup), [benchmarks.md](docs/benchmarks.md#gpu-benchmarking) |
 | Temporal segment matching | IMPLEMENTED, unit tested | VALIDATED for algorithm correctness against synthetic cases; thresholds are PROVISIONAL HEURISTICS, **not** calibrated against labeled real-world data | Calibration against a labeled dataset (does not exist yet) | [system-architecture.md §5](docs/architecture/system-architecture.md#5-matching-pipeline-detail), `matching/config.py` |
 | Result aggregation | IMPLEMENTED, unit tested (single technique: DINOv2 temporal) | VALIDATED for the one technique that exists | Extend when a second technique is added | [system-architecture.md §5](docs/architecture/system-architecture.md#5-matching-pipeline-detail) |
 | Target artifact storage — single host | IMPLEMENTED | VALIDATED | — | [system-architecture.md §6](docs/architecture/system-architecture.md#6-distributed-target-artifact-storage-phase-13d) |
 | Target artifact storage — multi-host | IMPLEMENTED (shared, content-addressed blob store) | **SIMULATED MULTI-HOST** only (multiple registry instances, one process, one shared directory) | **REQUIRES MULTI-HOST VALIDATION** against genuinely separate machines and a real shared network filesystem | [system-architecture.md §6](docs/architecture/system-architecture.md#6-distributed-target-artifact-storage-phase-13d), [phase-13d-distributed-target-artifacts.md](docs/architecture/phase-13d-distributed-target-artifacts.md) |
 | Worker process / deployment | IMPLEMENTED (`worker/main.py`, env-var configuration, structured shutdown) | VALIDATED (single-host, automated tests) | Real multi-host fleet operation | [usage.md](docs/usage.md#start-a-worker) |
 | Observability (logs, counters, health summary, run record) | IMPLEMENTED, worker-local only | VALIDATED (automated tests) | Fleet-wide aggregation is explicitly DEFERRED (no dashboard/metrics backend by design) | [system-architecture.md §8](docs/architecture/system-architecture.md#8-observability) |
-| Crawler integration (submission API) | IMPLEMENTED (`integration/`: idempotency, backpressure, outcome lookup) | VALIDATED (automated tests) for the API itself | Backpressure/idempotency defaults are PROVISIONAL, not load-tested; no consumer of the crawler's own evidence-job queue exists (DEFERRED) | [system-architecture.md §9](docs/architecture/system-architecture.md#9-relationship-to-the-crawler-repository) |
+| Crawler integration (submission API) | IMPLEMENTED (`integration/`: idempotency, backpressure, outcome lookup); the crawler repository's `bridge/` (Phase 4/5) is the consumer of its evidence-job queue | VALIDATED (automated tests) for the API itself | Backpressure/idempotency defaults are PROVISIONAL, not load-tested | [system-architecture.md §9](docs/architecture/system-architecture.md#9-relationship-to-the-crawler-repository) |
 | Crash recovery (`XAUTOCLAIM`, attempt fencing) | IMPLEMENTED, unit tested | VALIDATED (automated tests simulate worker death) | Real multi-host crash scenarios | `tests/test_crash_recovery.py`, [system-architecture.md §3](docs/architecture/system-architecture.md#3-redis-streams-job-model) |
 | Retry system (exponential backoff) | IMPLEMENTED, unit tested | VALIDATED | — | [system-architecture.md §3](docs/architecture/system-architecture.md#3-redis-streams-job-model) |
 
