@@ -209,3 +209,20 @@ def test_the_status_server_serves_health_status_and_metrics_and_honours_the_toke
         assert b"fpctl_up" in urllib.request.urlopen(req).read()
     finally:
         srv.shutdown()
+
+
+def test_pipeline_funnel_counts_requests_by_state_and_failure_code(fp, monkeypatch):
+    import types
+
+    rows = [{"state": "READY", "last_failure": None}] * 5 + [{"state": "FAILED", "last_failure": "source_forbidden"}] * 2 + [{"state": "IN_PROGRESS", "last_failure": None}]
+    svc = types.SimpleNamespace(requests=types.SimpleNamespace(all=lambda: iter(rows)), coord=types.SimpleNamespace(queue_depth=lambda: 3), store=types.SimpleNamespace(),
+                                pub=types.SimpleNamespace(status=lambda: []), close=lambda: None)
+    import fingerprinter.services as services
+
+    monkeypatch.setattr(services.Services, "connect", classmethod(lambda cls, *a, **k: svc))
+    monkeypatch.setenv("FP_ENABLE_MATCHER", "0")
+    out = fp.collect_pipeline()
+    assert out["funnel"] == {"requests": {"READY": 5, "FAILED": 2, "IN_PROGRESS": 1}, "failures": {"source_forbidden": 2}, "total": 8, "partial": False}
+    assert out["queue_depth"] == 3
+    monkeypatch.setattr(fp, "MAX_FUNNEL_ROWS", 4)
+    assert fp.collect_pipeline()["funnel"]["partial"] is True and fp.collect_pipeline()["funnel"]["total"] == 4

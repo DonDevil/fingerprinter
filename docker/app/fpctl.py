@@ -398,6 +398,8 @@ class Supervisor:
 
 
 # ---------------------------------------------------------------------------------------------------------------- pipeline summary
+MAX_FUNNEL_ROWS = 50_000
+
 def collect_pipeline() -> dict[str, Any]:
     """Cheap, bounded read-only view of the pipeline (no table scans): intake cursor and gaps, queue depth, publisher holds, active spec, P10 index/capacity.
     Each part fails on its own; the whole thing is skipped (reason recorded) when the stores are unreachable."""
@@ -423,6 +425,22 @@ def collect_pipeline() -> dict[str, Any]:
             return {k: st[k] for k in ("initialized", "mode", "halt_reason", "lag_entries", "consumed_ordinal", "closed_gaps", "invalid_entries", "healthy")} | {"open_gaps": len(st["open_gaps"])}
 
         part("intake", intake)
+
+        def funnel() -> dict[str, Any]:
+            """Encode requests by state and failures by code (what `fpctl cli encode status` prints). One bounded pass over the request table, recomputed with the
+            60 s pipeline refresh; at the scale of a test or a pilot that is cheap. Above ``MAX_FUNNEL_ROWS`` the counts are marked partial instead of reading on."""
+            from collections import Counter
+
+            rows, partial = [], False
+            for r in svc.requests.all():
+                if len(rows) >= MAX_FUNNEL_ROWS:
+                    partial = True
+                    break
+                rows.append(r)
+            return {"requests": dict(Counter(r["state"] for r in rows)), "failures": dict(Counter(r["last_failure"] for r in rows if r["state"] == "FAILED")),
+                    "total": len(rows), "partial": partial}
+
+        part("funnel", funnel)
         part("queue_depth", svc.coord.queue_depth)
         part("publisher", lambda: [{"stream": s["stream"], "held": s["held"], "reason": s["reason"]} for s in svc.pub.status()])
         def default_spec() -> dict[str, Any] | None:
