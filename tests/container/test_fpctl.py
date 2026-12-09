@@ -226,3 +226,14 @@ def test_pipeline_funnel_counts_requests_by_state_and_failure_code(fp, monkeypat
     assert out["queue_depth"] == 3
     monkeypatch.setattr(fp, "MAX_FUNNEL_ROWS", 4)
     assert fp.collect_pipeline()["funnel"]["partial"] is True and fp.collect_pipeline()["funnel"]["total"] == 4
+
+
+def test_healthcheck_carries_the_funnel_to_the_host_agent(fp, capsys):
+    """The funnel is what Control Center's fingerprinter card shows; the healthcheck line keeps a fixed set of pipeline keys, so it must be in it."""
+    st = fp.State(["encoder"])
+    st.state = "running"
+    st.children["encoder"].update(state="running", pid=7)
+    st.pipeline = {"collected_at": 1, "intake": {}, "queue_depth": 0, "funnel": {"requests": {"READY": 2}, "failures": {}, "total": 2, "partial": False}}
+    st.write()
+    assert fp.cmd_healthcheck([]) == 0
+    assert json.loads(capsys.readouterr().out)["pipeline"]["funnel"]["total"] == 2

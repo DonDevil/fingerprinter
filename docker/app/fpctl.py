@@ -575,7 +575,7 @@ def cmd_healthcheck(_argv: list[str]) -> int:
     doc["ok"] = ok
     pipe = doc.get("pipeline")
     if isinstance(pipe, dict):  # keep the single line under Docker's 4 KB healthcheck output cap
-        doc["pipeline"] = {k: v for k, v in pipe.items() if k in ("collected_at", "intake", "queue_depth", "default_spec", "error")} | {"matcher_capacity": (pipe.get("matcher") or {}).get("capacity") if isinstance(pipe.get("matcher"), dict) else None}
+        doc["pipeline"] = {k: v for k, v in pipe.items() if k in ("collected_at", "intake", "funnel", "queue_depth", "default_spec", "error")} | {"matcher_capacity": (pipe.get("matcher") or {}).get("capacity") if isinstance(pipe.get("matcher"), dict) else None}
     line = json.dumps(doc, separators=(",", ":"), default=str)
     while len(line) > 3500 and doc.get("pipeline"):
         doc["pipeline"] = None
