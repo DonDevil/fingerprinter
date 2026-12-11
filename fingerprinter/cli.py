@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -135,6 +136,14 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--group", required=True)
     x = pb.add_parser("republish")
     x.add_argument("--stream", required=True)
+
+    op = tools.add_parser("ops").add_subparsers(dest="cmd", required=True).add_parser("serve")
+    op.add_argument("--tokens", default=os.environ.get("FP_OPS_TOKENS", "/run/cc-inputs/ops-tokens.json"))
+    op.add_argument("--host", default="0.0.0.0")  # noqa: S104 - inside the container; the host port is published on one LAN address only
+    op.add_argument("--port", type=int, default=int(os.environ.get("FP_OPS_PORT", "18766")))
+    op.add_argument("--tls-cert", default=os.environ.get("FP_OPS_TLS_CERT", "/run/cc-inputs/ops.pem"))
+    op.add_argument("--tls-key", default=os.environ.get("FP_OPS_TLS_KEY", "/run/cc-inputs/ops.key"))
+    op.add_argument("--no-tls", action="store_true", help="tests only")
 
     tg = tools.add_parser("target").add_subparsers(dest="cmd", required=True)
     x = tg.add_parser("register")
@@ -429,6 +438,12 @@ def _dispatch(args: argparse.Namespace, svc: Services, actor: str) -> int:  # no
             _out({"republished": republished}, j)
             store.audit(actor, "republish", {"stream": args.stream})
             return 0
+    if args.tool == "ops":
+        from fingerprinter import opsapi
+
+        opsapi.serve(svc, tokens_file=Path(args.tokens), host=args.host, port=args.port,
+                     tls_cert=None if args.no_tls else Path(args.tls_cert), tls_key=None if args.no_tls else Path(args.tls_key))
+        return 0
     if args.tool == "target":
         from fingerprinter.targets import TargetManager
 

@@ -49,6 +49,7 @@ ROLES: dict[str, list[str]] = {
     "reconciler": ["reconcile", "run"],
     "matcher": ["matcher", "run"],
     "matcher-reconcile": ["matcher", "reconcile"],
+    "ops": ["ops", "serve"],  # Control Center's Targets page (token + TLS files in /run/cc-inputs; not part of any group)
     "v1-worker": [],  # python -m worker.main (the V1 Redis-streams worker); separate configuration
 }
 # `core` is the whole V2 ingestion path in one container (self-host); `full` adds the P10 matcher.
