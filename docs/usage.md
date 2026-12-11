@@ -393,3 +393,19 @@ stream — `worker_health` events at `WORKER_OBSERVABILITY_INTERVAL_MS`
 intervals — not the run record, which is only written once, at shutdown.
 This project does not ship a log viewer or dashboard; pipe the JSON log
 lines to whatever your environment already uses to collect/query them.
+
+## Operations API (Control Center Targets page)
+
+`python -m fingerprinter ops serve` (container role `ops`, `fpctl run ops`) is a small HTTPS server (stdlib only) that Control Center's *Targets* page talks to. It uses the same code and audit rows as the CLI (`TargetManager`, `P10System`), so the dashboard and `fpctl cli target ...` cannot disagree.
+
+| Endpoint | Scope | Does |
+|---|---|---|
+| `GET /v1/health` | read | liveness |
+| `GET /v1/targets`, `GET /v1/targets/{id}` | read | the CLI's `target list` / `target show` (envelopes and audit omitted) |
+| `POST /v1/targets?title=&kind=&release_year=&alias=&target_id=` | write | body = the media file (octet-stream, streamed to the scratch volume, removed afterwards); same as `target register` |
+| `POST /v1/targets/{id}/retire` `{"reason"}` | write | `target retire` |
+| `DELETE /v1/targets/{id}?confirm={id}` | write | `target purge` (needs the confirmation) |
+| `GET /v1/index` | read | `index status` plus Qdrant collections (points, status, indexed vectors) |
+| `GET /v1/matches/summary`, `GET /v1/matches?target_id=\|content_id=` | read | `match summary` / `match show`; every row carries `confidence: unavailable`, `publication: held` (P10-T8 is open). There is no publish endpoint. |
+
+Auth: `Authorization: Bearer <token>`; the token file (`/run/cc-inputs/ops-tokens.json`, written by Control Center) holds only SHA-256 hashes and scopes `ops:read` / `ops:write`. TLS files `ops.pem`/`ops.key` come from the same directory; `--no-tls` exists for tests only. Port `FP_OPS_PORT` (default 18766). Uploads larger than `FP_OPS_MAX_UPLOAD_BYTES` (16 GiB) are refused. Tests: `tests/test_opsapi.py`.
