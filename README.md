@@ -5,8 +5,8 @@ It downloads media, computes DINOv2 visual embeddings, compares them with the ta
 partial-clip-aware (temporal) matching, and records a match / no-match / failure result.
 
 It does not crawl the web. Discovery is done by [`crawler`](https://github.com/DonDevil/crawler) (V1) and
-[`crawler2`](https://github.com/DonDevil/crawler2) (V2); the fleet is operated through Control Center
-([`control`](https://github.com/Dondevil/control)).
+[`crawler2`](https://github.com/Ultimate-Takedown/crawler2) (V2); the fleet is operated through Control Center
+([`control`](https://github.com/Ultimate-Takedown/control)).
 
 > **Development is paused.** This repository is in a documented, stable state; open gates are listed under
 > [Status](#status).
