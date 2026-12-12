@@ -7,25 +7,15 @@ publishes the results. It does **no matching**: matching is a later phase
 (P10).
 
 Source of truth for anything that crosses the service boundary is
-**crawler2**. That covers the approved design, the decisions, the ADRs, the
-gate evidence and the cross-service runbook (configuration table, intake-gap
-procedure, target and spec lifecycle). This file covers only what you need
-locally in this repository.
+**crawler2**: the shared event contracts (`crawler2/contracts`), its ADRs
+(`crawler2/docs/adr/`, notably ADR-011, ADR-025 to ADR-027) and the operations runbook
+[`crawler2/docs/architecture/fingerprinter-encoder.md`](../../crawler2/docs/architecture/fingerprinter-encoder.md)
+(configuration, intake-gap procedure, target and spec lifecycle). This file covers what you
+need locally in this repository.
 
-| Topic | crawler2 document (`~/anti_piracy/crawler2/docs/…`) |
-|---|---|
-| Design (source of truth) | `phases/p09-fingerprinter-encoder/design.md` |
-| Decisions OF-1…OF-5, risks | `phases/p09-fingerprinter-encoder/decisions.md` |
-| Gate status and limitations | `phases/p09-fingerprinter-encoder/exit.md` |
-| Measured evidence | `phases/p09-fingerprinter-encoder/validation.md` |
-| Corpora and datasets | `phases/p09-fingerprinter-encoder/data-preparation.md` |
-| Operations runbook | `architecture/fingerprinter-encoder.md` |
-| ADRs | `adr/ADR-025…027` |
-
-**Status:** P9 is complete for its approved scope, with the limitations
-listed in crawler2's `exit.md` §6. It is **not production-deployed**: it runs
-against crawler2's development compose stack and is not wired into any
-deployed stack.
+**Status:** P9 is complete for its approved scope. It runs in containers
+([`docker.md`](docker.md)) and was exercised end to end through Control Center on two
+machines, but it has not been run in a production deployment.
 
 ## 1. Boundaries
 
@@ -53,7 +43,8 @@ deployed stack.
 | State and lifecycle | `db.py` (schema, `migrate`), `coord.py` (Redis, clocks), `store.py`, `objects.py` (MinIO), `requests.py`, `intake.py` (group-less reader with gap protocol), `commit.py` (durable intents), `publish.py` (held publication), `reconcile.py` (intents, sweeper) |
 | Encoding | `sources.py` (typed acquisition), `encoder.py` (CPU/GPU encoder process), `services.py` (wiring) |
 | Targets and backfill | `targets.py`, `backfill.py` |
-| Interfaces | `cli.py`, `__main__.py`, `metrics.py` |
+| Interfaces | `cli.py`, `__main__.py`, `metrics.py`, `opsapi.py` (HTTPS operations API for Control Center, see [`usage.md`](../usage.md#operations-api)) |
+| P10 matcher | see [`p10-matcher.md`](p10-matcher.md) |
 
 ## 3. Environment
 
@@ -65,7 +56,7 @@ Requirements:
 - the model `facebook/dinov2-base` at revision
   `f9e44c814b77203eaa57a6bdbbd535f21ede1415`, already in the local Hugging Face
   cache. The model is loaded with `local_files_only=True`; pre-caching works as
-  for V1 (`docs/installation.md`), but with this revision;
+  for V1 ([`installation.md`](../installation.md)), but with this revision;
 - for the GPU encoder: an NVIDIA driver that works with the CUDA 13.0 torch
   wheel.
 
@@ -99,7 +90,7 @@ Settings are read from environment variables named `FINGERPRINTER_<FIELD>`,
 with `__` between a section and its field. Examples:
 `FINGERPRINTER_SCYLLA__KEYSPACE` and `FINGERPRINTER_ENCODER__MAX_RSS_BYTES`.
 The fields are defined in `fingerprinter/config.py`. The values and their
-reasons are in the crawler2 runbook, §4. Start-up refuses a configuration in
+reasons are in the crawler2 runbook, §4. The full list of defaults is in [`usage.md`](../usage.md#p9p10-settings). Start-up refuses a configuration in
 which `orphan_grace_s` is not above `encoder.attempt_timeout_s`.
 
 For development and tests, source `scripts/p9-env.sh`:
@@ -218,37 +209,15 @@ crawler2's own P8 requester and projection.
 
 On a laptop with systemd-oomd, run the full suite, the slow tests and all
 benchmarks as their own memory-capped `systemd-run --user` unit, with output
-going to a log file (crawler2 runbook, §7).
+going to a log file (crawler2 runbook).
 
-## 7. Benchmarks and corpora
+## 7. Benchmark harness
 
-The scripts are in `benchmarks/p9-encoder/`:
-
-| Script | Purpose |
-|---|---|
-| `make_real_corpora.py {reel\|c-prec\|l-pairs\|soak-1000\|verify-soak}` | Builds the gate corpora from the licensed films (S-SRC). The SOAK-1000 build checks every expected-failure item against the real decoder and refuses to write a manifest if any item fails differently. `verify-soak` re-runs that check. |
-| `make_synthetic_corpus.py` | Seeded synthetic corpus for harness checks. Never counts for a gate. |
-| `calibrate.py` | B-CAL: GPU batch calibration, run the way the encoder runs it |
-| `bench_inference.py` | B-GPU-a: inference throughput, GPU vs CPU on the same tensors (G-5) |
-| `precision.py` | B-PREC: FP16 vs CPU FP32 precision (G-2) and labelled decisions under OF-4 (G-3) |
-| `bench_e2e.py` | B-CPU / B-GPU-b / B-DEC: end-to-end throughput against the real stack (G-6) |
-| `soak.py` | B-SOAK: the observable soak harness (G-8 on SOAK-1000) |
-
-Exact command lines are in the crawler2 runbook, §7.
-
-A report counts towards a gate only for the gate's approved input set:
-C-PREC, L-PAIRS or SOAK-1000. For any other corpus the report says
-`gate_eligible: false` / `NOT MEASURED`.
-
-**Where things live:**
-
-- **Media, corpora, manifests and run logs** are in
-  `~/anti_piracy/datasets/p9/`. They are **never in git**.
-- **Small result JSONs** are in `benchmarks/p9-encoder/results/`, and they
-  are versioned as evidence. Superseded results stay there as history:
-  `soak-1000.json` is the failed run 2, and `b-prec-l-pairs.json` is the
-  strict G-3 reading from before OF-4. The current results are
-  `soak-1000-run5.json` and `b-prec-l-pairs-of4.json`.
+The P9 gate benchmarks (calibration, inference throughput, end-to-end throughput, soak) were
+run during phase P9 and are no longer kept in this repository. Only
+`benchmarks/p9-encoder/make_real_corpora.py`, `precision.py` and `common.py` remain, because
+tests import them (`tests/v2/test_corpus_verify.py`, `tests/v2/test_precision_tp3.py`).
+Media, corpora and manifests live outside git in `~/anti_piracy/datasets/p9/`.
 
 ## 8. Precision policy
 
@@ -265,8 +234,7 @@ C-PREC, L-PAIRS or SOAK-1000. For any other corpus the report says
 
 ## 9. Known limitations and deferred work
 
-The complete list is in crawler2's `exit.md` §6. The ones you are most likely
-to run into locally:
+The ones you are most likely to run into:
 
 - **Truncation detection is partial.** `dinov2-seg/2` detects only
   ffmpeg's explicit `matroska_file_ended_prematurely` and `mov_partial_file`
@@ -283,7 +251,6 @@ to run into locally:
   - NVDEC (decoding runs on the CPU);
   - metrics scraping and alerts;
   - matching is P10 (implemented in this package, M3 not passed; see
-    [`p10-matcher.md`](p10-matcher.md) and
-    [`phases/p10-vector-index-matcher/`](phases/p10-vector-index-matcher/README.md)).
+    [`p10-matcher.md`](p10-matcher.md)).
 - **Initial parameter values.** Timeouts, leases and batch parameters are
   approved starting values that have not been tuned with production data.

@@ -1,33 +1,18 @@
 # System Architecture
 
-This is the current-state architecture of the fingerprinter, as it exists in
-this repository today. It supersedes the phase documents as the place to
-understand "how does this system work right now" — the phase documents
-(`docs/architecture/phase-*.md`, `docs/architecture/history/`) remain the
-detailed, dated engineering record of *how* each piece was built and
-*why* specific decisions were made, and are linked from the relevant
-sections below.
+This is the architecture of the **V1 worker** (Redis Streams job model), as it exists in this repository
+today. The V2 encoder and the P10 matcher are described in [`../v2-encoder.md`](../v2-encoder.md) and
+[`../p10-matcher.md`](../p10-matcher.md); containers in [`../docker.md`](../docker.md).
 
-## 1. What this repository is
+## 1. What the V1 worker is
 
-The fingerprinter is a standalone, independently-deployable worker fleet
-that consumes fingerprint jobs from Redis, downloads the candidate media a
-job points at, computes a DINOv2 visual embedding, compares it against a
-registered target video's embeddings, and writes back a match/no-match
-result. It has no HTTP API and no CLI beyond the worker process itself —
-Redis Streams is the entire input and output surface.
+The V1 worker is a standalone, independently deployable worker fleet that consumes fingerprint jobs from Redis,
+downloads the candidate media a job points at, computes a DINOv2 visual embedding, compares it against a
+registered target video's embeddings, and writes back a match/no-match result. It has no HTTP API; Redis
+Streams is the entire input and output surface. Operator tooling is the target CLI (`python -m target.cli`).
 
-It is one of two independent repositories in the anti-piracy project:
-
-- **`crawler`** (sibling repository, separate git history, not part of this
-  repository) — discovers candidate URLs, crawls them, and records media
-  **evidence**.
-- **fingerprinter** (this repository) — consumes fingerprint jobs and
-  determines whether a piece of evidence matches a registered target.
-
-See [§9, Relationship to the crawler](#9-relationship-to-the-crawler-repository)
-for exactly how the two communicate (and, as of today, how they mostly
-don't yet).
+It is one half of the anti-piracy system. The old crawler (`../crawler`, a separate repository) discovers
+candidate URLs and records **media evidence**; its `bridge/` package connects the two (section 9).
 
 ## 2. Pipeline overview
 
@@ -212,10 +197,7 @@ representative frame per segment via `ffmpeg -vf fps=1/segment_duration_s`)
 plus one whole-video coarse (mean-pooled) vector. Segment-level
 representation is what makes partial-clip / temporal-offset matching
 possible at all — a single pooled vector for an entire target movie
-cannot localize where in that movie a short clip came from. See
-`docs/architecture/history/phase-08-video-representation-investigation.md`
-and `docs/architecture/history/phase-09-temporal-video-matching.md` for
-the investigation and design behind this.
+cannot localize where in that movie a short clip came from.
 
 ### Target registry and cache (`target/`)
 
@@ -252,8 +234,7 @@ length of temporally-consistent matched segments, offset tolerance, and
 max index gap. **Every threshold in `MatcherConfig` is a PROVISIONAL
 HEURISTIC, not calibrated against a labeled dataset** — no such dataset
 exists in this project yet. See `matching/config.py`'s module docstring
-and `docs/architecture/history/phase-09-temporal-video-matching.md`,
-"Threshold status," before treating any default there as validated.
+before treating any default there as validated.
 
 ### Aggregation (`matching/aggregation.py`)
 
@@ -264,11 +245,11 @@ detail. This is the seam a future second technique (audio, pHash,
 watermark) would fold into — architecture only, nothing beyond DINOv2 is
 implemented today.
 
-## 6. Distributed target artifact storage (Phase 13D)
+## 6. Distributed target artifact storage
 
 A Redis lock correctly serializes *who builds* a target's segment
 embedding fleet-wide — but the artifact that lock protects was, before
-Phase 13D, stored on whichever host's local disk happened to build it
+the shared store was added, stored on whichever host's local disk happened to build it
 (`FilesystemEmbeddingCache`/`FilesystemSegmentEmbeddingCache`,
 `target/cache.py`/`target/segment_cache.py`). A losing host's poll loop
 could win the *coordination* race and still never observe the winner's
@@ -285,7 +266,7 @@ that solves this without inventing infrastructure this project has no
 evidence of (no S3-compatible client is a dependency today).
 
 - **`shared_artifact_store_path` unset (the default):** every worker
-  behaves exactly as before Phase 13D — host-local
+  behaves exactly as before the shared store — host-local
   `FilesystemEmbeddingCache`/`FilesystemSegmentEmbeddingCache` under
   `target_cache_path`. **Not multi-host-safe.** Fine for a single-host
   deployment or local development.
@@ -308,11 +289,7 @@ evidence of (no S3-compatible client is a dependency today).
 `TargetRegistry` instances against one Redis, pointed at one shared
 directory, inside a single test process). Real multi-host deployment
 (genuinely separate machines, a genuinely shared network filesystem)
-REQUIRES MULTI-HOST VALIDATION that has not been performed.** See
-`docs/architecture/phase-13d-multi-host-target-cache-audit.md` (the
-audit that found the gap) and
-`docs/architecture/phase-13d-distributed-target-artifacts.md` (the
-implementation and its simulated multi-host test) for the full detail.
+REQUIRES MULTI-HOST VALIDATION that has not been performed.**
 Do not describe this as validated against real separate hosts anywhere
 downstream of this document.
 
@@ -358,23 +335,17 @@ redirect hop, before that hop is fetched.
   server receives no request. This is a deterministic regression test, not
   live external-network validation.
 
-The Phase 13A discussion in
-`docs/architecture/phase-13-production-hardening.md` records the earlier
-check-then-connect limitation before the pinned adapter was implemented;
-it is historical, not the current default-session behavior.
-
 ## 8. Observability
 
-`worker/observability.py` (Phase 13C) turns the worker's existing
+`worker/observability.py` turns the worker's existing
 claim/reclaim/reject/complete/fail/retry lifecycle boundaries into:
 
 - **Structured JSON logs** — one JSON object per line
   (`worker.observability.JsonFormatter`), every event carrying
   `hostname`/`pid`/`consumer_name`/`namespace` for fleet-wide
   attribution once logs are shipped somewhere that aggregates them (this
-  repository does not ship a log aggregator or dashboard — see the task
-  scope note at the top of `docs/architecture/phase-13-production-
-  hardening.md`, "Phase 13C").
+  repository does not ship a log aggregator or dashboard — the worker only
+  emits the logs).
 - **Process-local counters** (`WorkerCounters`): jobs claimed / reclaimed
   / completed / failed / rejected / retried / permanently-failed, active
   jobs, total attempts.
@@ -408,91 +379,40 @@ claim/reclaim/reject/complete/fail/retry lifecycle boundaries into:
 All of this is **worker-local** (this process only, since process start).
 Fleet-wide aggregation across workers/hosts is explicitly out of scope —
 the schema is shaped to make a later aggregation step straightforward,
-not to perform one. See [§16 of the Phase 13 doc](phase-13-production-hardening.md)
-and `docs/usage.md` for how to enable and read this output.
+not to perform one. See [`usage.md`](../../usage.md) for how to enable and read this output.
 
 ## 9. Relationship to the crawler repository
 
-The crawler (`/home/darkdevil/Desktop/anti_piracy/crawler` in this
-project's layout — a separate git repository, independent deployment,
-**not** part of this repository) discovers candidate URLs and records
-**media evidence**: a URL plus context/metadata. Its own README describes
-a production architecture where a shared Redis instance coordinates both
-its URL frontier (`crawler:*` namespace) and its media evidence store
-(`evidence:*` namespace), and states plainly that fingerprinting is "not
-implemented in this repository. It is a separate, not-yet-built project."
+The crawler is a separate repository with its own deployment. Its evidence store keeps a fingerprint-job queue
+(`evidence:jobs:queue`, a Redis ZSET with Lua-scripted claim/lease). The two systems are wired together by the
+crawler's `bridge/` package:
 
-> **Reconciled 2026-12-04:** the "not wired together" text in this section describes the situation when it was written (Phase 12). The bridge now exists in the crawler repository (`bridge/main.py`, Phase 4; `bridge/result_consumer_main.py`, Phase 5) and reaches the V1 worker described here. The analysis below is kept for its reasoning.
+- `python -m bridge.main` forwards `evidence:jobs:queue` entries onto this repository's
+  `fingerprint:jobs:stream:{priority}` contract through `integration.submission.FingerprintJobSubmitter`;
+- `python -m bridge.result_consumer_main` reads `fingerprint:results:stream:{priority}` back and completes the
+  crawler-side job.
 
-**This repository is that separate project — and (as originally written) the two were not wired
-together.** Specifically:
+Neither repository imports the other's internals; the Redis Streams contract (`work_queue/`) is the only
+coupling. Crawler V2 does **not** use this path: it talks to the V2 encoder through `encode.requested.v1` events.
 
-- The crawler's own evidence store maintains its own fingerprint-job
-  queue (`evidence:jobs:queue`, a Redis ZSET with Lua-scripted
-  claim/lease/CAS, mirroring the frontier's own coordination model) that
-  the crawler team's documentation describes a future fingerprinter
-  consuming directly via their Python API
-  (`claim_next_fingerprint_job()` and friends).
-- This repository's founding design document
-  (`docs/design/design-proposal-1.md`) independently and explicitly
-  excludes "direct crawler Python imports" and "shared-filesystem
-  assumptions between crawler and fingerprinter" from production —
-  written before the above was discovered, and still the governing
-  constraint.
-- **The resolution:** this repository's own Redis Streams job contract
-  (`fingerprint:jobs:stream:*`, `work_queue/`, unchanged since the
-  earliest phase) remains the *sole* input surface a producer talks to.
-  `integration.submission.FingerprintJobSubmitter` (`integration/`,
-  built in the Phase 12 work) is the intended entry point for any
-  producer — crawler or otherwise — that wants idempotent,
-  backpressure-aware submission rather than talking to
-  `work_queue.producer.JobProducer` directly:
-  - **Idempotency:** `job_id` is a deterministic hash of
-    `(candidate_url, target_id, target_version, techniques)`
-    (`integration.idempotency.derive_job_id`); a `SET NX EX` marker makes
-    "has this exact unit of work already been submitted" a single atomic
-    Redis round-trip. The marker's TTL (24h, PROVISIONAL) is deliberately
-    generous relative to every other retry/backoff/lock timeout
-    configured in this project.
-  - **Backpressure:** `count_outstanding` reads `lag + pending` from the
-    same consumer-group data `Worker.reclaim_stale()` already relies on
-    (no new bookkeeping structure), and submission is rejected once
-    outstanding work reaches `DEFAULT_MAX_OUTSTANDING_JOBS` (500,
-    PROVISIONAL, not load-tested against real multi-host throughput —
-    see `integration/backpressure.py`'s module docstring).
-- **What does not exist today:** a bridge component that reads the
-  crawler's `evidence:jobs:queue` and calls `FingerprintJobSubmitter.
-  submit()` on its behalf. This was deliberately deferred — it requires
-  touching the crawler repository (to drain its queue) and belongs, by
-  this project's own precedent, to whoever owns crawler deployment,
-  calling this repository's public `integration/` API rather than either
-  repository importing the other's internals. **No such bridge exists
-  in either repository as of this writing.** Until it does, jobs must be
-  submitted to this fleet via `FingerprintJobSubmitter`/`JobProducer`
-  from something other than the crawler's own queue-draining logic (a
-  manual script, a test producer, or a future bridge process).
-- **Result correlation, not evidence-store writes:** `FingerprintCandidate.
-  media_evidence_id` (`integration/candidate.py`) is carried through to
-  every `Result`/`ResultRecord` this fleet produces, purely as an opaque
-  reference back to whatever the crawler (or another caller) wants to
-  update — an `evidence:asset:{aid}` hash in the crawler repository, for
-  instance. This repository never reads or writes anything in the
-  crawler's Redis namespace; it only carries the identifier through.
+`FingerprintJobSubmitter` (`integration/`) is the entry point for any producer that wants idempotent,
+backpressure-aware submission instead of calling `work_queue.producer.JobProducer` directly:
 
-**Namespace separation (for operators sharing one Redis instance across
-both systems):** this repository uses the `fingerprint:*` key prefix
-exclusively (`work_queue/keys.py`, `target/keys.py`,
-`integration/keys.py`). The crawler uses `crawler:*` (URL frontier) and
-`evidence:*` (media evidence + its own job queue). No key collisions
-exist between the two prefixes. Test suites also use disjoint logical
-Redis databases by convention: this repository's tests default to
-`redis://localhost:6379/15`, its benchmarks to `/14`; consult the crawler
-repository's own documentation for its conventions before running both
-test suites against the same Redis server.
+- **Idempotency:** `job_id` is a deterministic hash of `(candidate_url, target_id, target_version, techniques)`
+  (`integration.idempotency.derive_job_id`); a `SET NX EX` marker (24 h TTL, provisional) makes "was this exact
+  unit of work already submitted" one atomic round trip.
+- **Backpressure:** `count_outstanding` reads `lag + pending` from the consumer-group data; submission is
+  rejected once outstanding work reaches `DEFAULT_MAX_OUTSTANDING_JOBS` (500, provisional, not load-tested).
+- **Result correlation:** `FingerprintCandidate.media_evidence_id` (`integration/candidate.py`) is carried
+  through to every `Result` as an opaque reference. This repository never reads or writes the crawler's keys.
+
+**Namespaces.** The V1 worker uses the `fingerprint:*` key prefix only (`work_queue/keys.py`, `target/keys.py`,
+`integration/keys.py`); the crawler uses `crawler:*` and `evidence:*`. Tests use Redis database 15
+(`redis://127.0.0.1:16380/15` by default) and must never share a server with data you need.
 
 ## 10. What is and isn't validated
 
-See the [production status table](../../README.md#production-status) in
+See the [production status table](../../README.md#status) in
 the root README for the authoritative, up-to-date summary. In short: the
 single-host pipeline (acquisition → embedding → matching → aggregation →
 result commit), the Redis job/retry/crash-recovery contract, and SSRF

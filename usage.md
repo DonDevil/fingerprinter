@@ -68,7 +68,7 @@ index generations, capacity reservations, reconciliation, and held event
 publication. A task can be `DONE`, `INCOMPLETE`, `WAITING_INDEX`, or
 `FAILED`; task completion is not the same as a positive match.
 
-**Limitation:** the current phase report says M3 is not passed (including
+**Limitation:** the P10 exit gate (M3) is not passed (including
 equivalence recall and capacity/calibration/end-to-end gates). Some decisions
 may be stored but `match.found` is held. Do not treat this as a production
 matching service or infer that a similarity score is a calibrated
@@ -217,15 +217,19 @@ segments, but current publication is gated/held.
 | V1 producer | Submit candidate jobs | Python `FingerprintJobSubmitter`; lower-level `JobProducer` exists | Redis | `FingerprintCandidate` | called by Python application | `SubmissionResult` and stream length |
 | P9 operator/runtime | Schema, runtime profile, spec, intake, encode, target, publish, backfill, reconciliation | `python -m fingerprinter ...` | P9: Redis+Scylla+MinIO+contracts; P10 adds Qdrant | events, target media paths or operator files | one-shot commands or role loops; Ctrl-C/SIGTERM | CLI JSON/status and durable rows |
 | P9 workers | intake, scheduler, encoder, reconciler/publisher/sweeper | `python -m fingerprinter` followed by `intake`, `scheduler`, `encoder`, or `reconcile` commands | same as P9 | shared event streams and work state | long-running `run`; controlled shutdown | status, logs, metrics, database state |
+| Operations API | HTTPS API for Control Center's Targets page | `python -m fingerprinter ops serve` (container role `ops`) | same as P9; token file and TLS files | bearer token with `ops:read` / `ops:write` | long-running; Ctrl-C/SIGTERM | `GET /v1/health` |
+| Container entrypoint | Supervise roles, bootstrap, health and status | `fpctl run|init|healthcheck|status|cli` in image `fingerprinter-app` | Docker; the same backends as P9/P10 | `FP_*` and `FINGERPRINTER_*` variables | see [docs/docker.md](docs/docker.md) | `fpctl status`, `GET :9121/healthz` |
 | P10 matcher | Index and match tasks | `python -m fingerprinter` followed by `matcher`, `index`, or `match` commands | Scylla, Redis, MinIO, Qdrant | P9 rows/targets | `matcher run`, reconciliation | task state/index status; not M3 acceptance |
 | Qdrant dev service | Derived vector index | `deploy/qdrant/compose.yaml` | Docker Compose, local API key | P10 index writes | `docker compose ... up/down` | Qdrant health/API and `index status` |
-| Tests | Unit, integration, P9/P10 | pytest under `tests/`, `tests/v2/`, `tests/p10/` | see test matrix | checked-in synthetic fixtures; opt-in services | pytest | exit status/report |
-| Benchmarks | V1, P9 encoder, P10 evaluation/capacity | `benchmarks/`, `benchmarks/p9-encoder/`, `benchmarks/p10-index/` | models, datasets, sometimes real services/hardware | licensed/approved media or generated/synthetic data | manual, long-running | JSON results and phase-specific gates |
+| Tests | Unit, integration, P9/P10, container | pytest under `tests/`, `tests/v2/`, `tests/p10/`, `tests/container/` | see [Tests](#tests) | checked-in synthetic fixtures; opt-in services | pytest | exit status/report |
 
-No Docker image or Compose application worker for V1/P9 is defined here.
-Qdrant is the only Fingerprinter-owned Compose service. The P9 services
-normally reuse a developer Crawler V2 backend stack with separate
-Fingerprinter keyspace/prefix/buckets.
+The V2 roles and (optionally) the V1 worker also run from one Docker image,
+`fingerprinter-app`, with `docker-compose.yml` (self-hosted, single or split
+shape) and `docker-compose.worker.yml` (extra encoder hosts); see
+[`docs/docker.md`](docs/docker.md). Natively, the P9 services normally reuse a
+Crawler V2 backend stack with a separate Fingerprinter keyspace, Redis prefix
+and buckets. `deploy/qdrant/compose.yaml` is a stand-alone Qdrant for P10
+development.
 
 ## CLI reference
 
@@ -284,6 +288,7 @@ remain errors.
 | `publisher status` | none | none |
 | `publisher register-consumer` | `--stream NAME`, `--group NAME` | none |
 | `publisher republish` | `--stream NAME` | none |
+| `ops serve` | none | `--tokens FILE` (`FP_OPS_TOKENS`, `/run/cc-inputs/ops-tokens.json`); `--host` (`0.0.0.0`); `--port` (`FP_OPS_PORT`, 18766); `--tls-cert`/`--tls-key` (`FP_OPS_TLS_CERT`/`FP_OPS_TLS_KEY`, `/run/cc-inputs/ops.pem`/`ops.key`); `--no-tls` (tests only); see [Operations API](#operations-api) |
 | `target register` | `--title`, `--media PATH` | `--kind movie`; repeat `--alias`; `--release-year INT`; `--target-id` |
 | `target show ID`, `target list` | target ID for show | none |
 | `target retire ID` | `--reason TEXT` | none |
@@ -352,9 +357,7 @@ test/setup command.
 
 `python -m worker.main` accepts no command-line flags. The V1 producer is
 `FingerprintJobSubmitter` (recommended) or low-level `JobProducer`; there is
-no supported CLI for job submission. See
-[V1 usage in the legacy guide](docs/usage.md) only as supplementary context;
-this root guide is current for the identified V1/P9/P10 boundaries.
+no supported CLI for job submission.
 
 ## Configuration reference
 
@@ -406,8 +409,8 @@ Models are frozen, reject extra fields, and validate cross-field constraints.
 | Section | Fields (default) | Operational meaning |
 |---|---|---|
 | Root | `host_id=host-1`; `roles=intake,scheduler,encoder,reconciler`; `scratch_dir=var/scratch`; `scratch_max_bytes=20 GiB`; `orphan_grace_s=86400`; `retire_grace_s=604800`; `model_cache_dir=None`; `metrics_port=None`; `due_shards=16`; `intent_shards=16` | identity, role assignment, local scratch, cleanup, optional metrics. Orphan grace must exceed encoder attempt timeout. |
-| `scylla` | contact points `127.0.0.1`; port 9042; keyspace `fingerprinter`; replication factor 1; DC unset; request timeout 20s | P9/P10 durable database; `contact_points` comma-separated. |
-| `redis` | host `127.0.0.1`; port 6379; DB 0; password unset; prefix `fp:`; stream prefix `events:`; socket timeout 10s | queues, locks, event streams. Prefixes must agree with producers/consumers. |
+| `scylla` | contact points `127.0.0.1`; port 9042; keyspace `fingerprinter`; replication factor 1; DC unset; request timeout 20s; `username`/`password` unset (PasswordAuthenticator); `tls_enabled` false; `tls_ca_file` and `tls_server_name` unset | P9/P10 durable database; `contact_points` comma-separated. |
+| `redis` | host `127.0.0.1`; port 6379; DB 0; `username` (Redis ACL user) and password unset; prefix `fp:`; stream prefix `events:`; socket timeout 10s | queues, locks, event streams. Prefixes must agree with producers/consumers. |
 | `minio` | endpoint `127.0.0.1:9000`; access/secret empty; secure false; buckets `fingerprinter-representations`, `fingerprinter-targets` | artifacts and target media; production credentials must be supplied. |
 | `encoder` | device auto; max/cpu batch 256/8; calibration frames/reps/tolerance 64/3/0.05; queue unset; decode/claim/inference threads 3/2/unset; lease 60000ms, GPU lease/renew 30000/10000ms; max attempts/claims 4/10; attempt timeout 14400s and lease/renew 600/120s; RSS 4 GiB; shutdown 60s; backoff 600s; stable_after 500; poll 1s; local-files-only true | bounded decode/inference, retries, GPU ownership and runtime model policy. |
 | `acquire` | max bytes 8 GiB; total/connect/read timeout 3600/10/60s; redirects 5; user-agent `fingerprinter/2 (+anti-piracy research)`; SSRF allow CIDRs empty | external HTTP and internal object acquisition; CIDR exceptions are dev/test only. |
@@ -551,7 +554,7 @@ python -m fingerprinter index status
 ```
 
 `index rebuild`, `drop`, activation, match reruns, and held publication are
-operator state changes. Review the P10 phase guide before running them. The
+operator state changes. Read [docs/p10-matcher.md](docs/p10-matcher.md) before running them. The
 P10 integration tests use isolated keyspace/prefix/buckets and Qdrant
 collections only when `scripts/p10-env.sh` is sourced; do not run them
 against production services.
@@ -605,9 +608,12 @@ There are two different integration contracts:
    API for any producer. It writes V1 job fields (`job_id`,
    `media_evidence_id`, `media_url`, `media_type`, `source_domain`,
    `target_id`, `target_version`, comma-separated `techniques`,
-   `max_attempts`, and schema version) to a V1 priority stream. No current
-   bridge drains Crawler V2's own evidence-job queue into this V1 API. The
-   caller owns submission and result correlation.
+   `max_attempts`, and schema version) to a V1 priority stream. The old
+   crawler repository (`../crawler`) ships the bridge: `python -m bridge.main`
+   drains its `evidence:jobs:queue` onto `fingerprint:jobs:stream:{priority}`
+   and `python -m bridge.result_consumer_main` reads
+   `fingerprint:results:stream:{priority}` back. Crawler V2 does not use
+   this path.
 2. **P8/P9 event contract:** Crawler V2 media registry emits
    `encode.requested.v1` via its Scylla outbox/Redis Streams relay. The P9
    intake reads the stream `events:encode.requested.v1` (prefix configured
@@ -627,81 +633,48 @@ names and synthetic local media. It is not evidence of a production rollout.
 P10 derives its inputs from P9 records; it does not establish a complete,
 accepted Crawler→match→evidence workflow.
 
-## Tests and benchmarks
+## Tests
 
 | Category | Location/command | Dependencies / effects | Limitations |
 |---|---|---|---|
-| V1 unit/integration | `python -m pytest -q`; `python -m pytest tests/test_crash_recovery.py -q` | Test Redis DB 15 by default; fixture calls `FLUSHDB` before/after tests; model cache/FFmpeg needed for media cases | **Never** point test URL at data you need. |
-| V1 focused test | `python -m pytest tests/test_worker_main.py::test_config_validation_error_exits_nonzero -q` | pytest; no production service expected by this test | Current suite was not run here. |
-| P9 V2 tests | `python -m pytest tests/v2 -q` | P9 test configuration; integration tests are environment-gated; services/model for integration | Use `scripts/p9-env.sh` only with disposable Crawler V2 stack. `RUN_P9_SLOW=1` opts into tests that write about 8–15 GiB of scratch data. |
-| P10 tests | `python -m pytest tests/p10 -q` | Unit tests and opt-in integration; real stack/Qdrant for integration | `scripts/p10-env.sh` configures dedicated test keyspace, Redis prefix, buckets, and Qdrant collections; test reset is destructive only to those isolated names. |
-| Benchmarks | `python -m benchmarks.bench_embedding`, `bench_matching`, `bench_integration_overhead`, `bench_pipeline`; P9/P10 tools under their benchmark folders | Model, synthetic/generated or licensed datasets, Redis DB 14 for some V1 scripts; P9/P10 hardware/service requirements vary | Redis DB14 is flushed by V1 integration/pipeline benchmark. Never point it at production. P10 gate benchmarks are potentially expensive. |
-| Lint/type/security | none configured in this repo's `pyproject.toml` | no supported repository-wide lint/type/security command declared | Do not assume `make lint`, `mypy`, or `bandit` exists. |
+| V1 unit/integration | `python -m pytest -q --ignore=tests/v2 --ignore=tests/p10`; `python -m pytest tests/test_crash_recovery.py -q` | disposable Redis; the default is `redis://127.0.0.1:16380/15` and the fixture calls `FLUSHDB` before and after each test; model cache and FFmpeg for media cases | `tests/conftest.py` aborts if the URL uses port 6379 or 16379. **Never** point the URL at data you need. |
+| Container | `python -m pytest tests/container -q` | none | covers the `fpctl` exit-code policy, status server and metrics merge |
+| Operations API | `python -m pytest tests/test_opsapi.py -q` | none | |
+| P9 V2 tests | `python -m pytest tests/v2 -q` | integration tests need `RUN_P9_INTEGRATION=1` and the Crawler V2 stack | `scripts/p9-env.sh` points at throw-away names (keyspace `fingerprinter_it_p9`, buckets `fp-it-*`, Redis prefix `fpit:`). `RUN_P9_SLOW=1` opts into tests that write about 8-15 GiB of scratch data. |
+| P10 tests | `python -m pytest tests/p10 -q` | unit tests; integration with `RUN_P10_INTEGRATION=1`, the real stack and Qdrant | `scripts/p10-env.sh` uses keyspace `fingerprinter_it_p10`, prefix `fpit10:`, buckets `fp-it10-*`; resets only those names |
+| Lint/type/security | none configured in `pyproject.toml` | | Do not assume `make lint`, `mypy` or `bandit` exist. |
 
-### Direct benchmark-script CLI
+`pyproject.toml` sets `pythonpath=["."]` and `testpaths=["tests"]`. The
+V2 and P10 suites need `antipiracy-contracts` installed from
+`../crawler2/contracts`. Read `scripts/p9-env.sh` and `scripts/p10-env.sh`
+before sourcing them, and never point them at production.
 
-These are development/research tools, not production worker commands. Run
-them from the repository root in the matching environment. The options below
-are the arguments declared by the scripts; `-h/--help` is available on the
-argparse scripts. Their phase reports describe dataset and acceptance
-requirements. No benchmark or data-generation script was run for this guide.
+## Operations API
 
-| Script | Syntax and options |
-|---|---|
-| `python -m benchmarks.bench_embedding` | No CLI options; CPU-only fixed synthetic-video workload; prints measurements. |
-| `python -m benchmarks.bench_matching` | No CLI options; deterministic synthetic embedding workload; prints measurements. |
-| `python -m benchmarks.bench_pipeline` | No CLI options; fixed local pipeline workload; uses and flushes Redis DB 14. |
-| `python -m benchmarks.bench_integration_overhead` | No CLI options; fixed warm-cache integration workload; uses and flushes Redis DB 14. |
-| `python -m benchmarks.gen_test_video [--force]` | `--force` overwrites the generated benchmark MP4 fixtures; without it existing fixtures are retained. |
-| `python benchmarks/p9-encoder/make_synthetic_corpus.py` | required `--out DIR`; `--count` (60), `--seed` (7), `--max-seconds` (90), `--corrupt` (4), `--audio-only` (2). Writes synthetic media/test metadata. |
-| `python benchmarks/p9-encoder/make_real_corpora.py STEP` | `STEP` is `reel`, `c-prec`, `l-pairs`, `soak-1000`, or `verify-soak`; `--workers` (3), `--threads` (4), `--seed` (unset), `--positives` (150), `--synthetic` (30). Corpus creation can acquire/use media; only use approved sources and storage. |
-| `python benchmarks/p9-encoder/bench_e2e.py` | required `--corpus DIR`, `--out FILE`; `--device` (`cpu`), `--decode-only`, `--limit N` (unset). |
-| `python benchmarks/p9-encoder/bench_inference.py` | required `--corpus DIR`, `--out FILE`; `--frames` (256), `--per-item N` (unset), `--reps` (3), `--cpu-batch N` (encoder setting), `--gpu-batch VALUE` (`calibrated` or integer; default `calibrated`). |
-| `python benchmarks/p9-encoder/calibrate.py` | required `--out FILE`; `--runs` (2), `--dtype` (`float32`). |
-| `python benchmarks/p9-encoder/precision.py` | required `--clips DIR`, `--out FILE`; optional `--pairs FILE`. |
-| `python benchmarks/p9-encoder/soak.py` | required `--corpus DIR`, `--out FILE`; `--devices` (`cuda,cpu`), `--orphan-grace-s` (900), `--attempt-timeout-s` (600), `--attempt-lease-s` (600), `--reconcile-s` (30), `--max-hours` (12), `--keyspace` (`fingerprinter_soak`). Requires isolated P9 backend state. |
-| `python benchmarks/p10-index/encode_corpus.py` | required `--corpus DIR`, `--out DIR`; `--device` (`cuda`), `--kinds` (comma-separated `video,clip,target`). |
-| `python benchmarks/p10-index/ann_recall.py` | required `--vectors DIR`, `--out FILE`; `--data DIR` (`~/anti_piracy/datasets/p9`), `--clip-queries` (500). |
-| `python benchmarks/p10-index/ann_bench.py` | required `--vectors DIR`, `--data DIR`, `--out FILE`; `--qdrant ADDRESS` (unset), `--threads` (4), `--qa` (2000), `--growth-only`, `--qdrant-only NAMES` (comma-separated configuration names; skips FAISS variants). |
-| `python benchmarks/p10-index/e_r1_diag.py` | required `--vectors DIR`, `--out FILE`; `--container` (`qdrant-e-r1d`), `--http-port` (26343), `--grpc-port` (26344), `--device` (`sda`), `--caps` (`1536m,640m`), `--queries` (300), `--warmup` (50), `--keep`. By default it removes its named temporary container and volume; review the script and host state before running. |
-| `python benchmarks/p10-index/tune_eval.py` | required `--data DIR`, `--vectors DIR`, `--out FILE`; `--workers` (6). |
-| `python benchmarks/p10-index/equiv_tune.py` | required `--tune DIR`, `--tune-vectors DIR`, `--heldout DIR`, `--heldout-vectors DIR`, `--out FILE`; `--workers` (4). |
-| `python benchmarks/p10-index/direction_b_neighbours.py` | required `--data DIR`, `--vectors DIR`, `--out FILE`. |
-| `python benchmarks/p10-index/equiv_density.py` | required `--set DIR`, `--vectors DIR`, `--dense-out DIR`, `--out FILE`; `--dense-s` (1.0), `--device` (`cuda`), `--encode-all`, `--grid`, `--heldout DIR`, `--heldout-dense DIR`, `--workers` (4). |
-| `python benchmarks/p10-index/make_eset.py` | required `--data DIR`, `--out DIR`; `--excerpts` (20), `--seed` (8), `--prefix` (`e`), `--avoid MANIFEST` (unset), `--corpus` (`E-SET`). |
-| `python benchmarks/p10-index/eset_eval.py` | required `--eset DIR`, `--vectors DIR`, `--out FILE`; `--live`. |
-| `python benchmarks/p10-index/lpairs_eval.py` | required `--cache DIR`, `--corpus DIR`, `--reel DIR`, `--out FILE`. |
-| `python benchmarks/p10-index/fetch_soak_vectors.py` | required `--bucket NAME`, `--keys FILE` (one object key per line), `--manifest FILE`, `--out DIR`; accesses the configured object store. |
-| `python benchmarks/p10-index/p8_set.py COMMAND` | `COMMAND` is `build` or `eval`; required `--out DIR`; optional `--vectors DIR`, `--report FILE`. |
-| `python benchmarks/p10-index/v1_e2e_baseline.py` | required `--data DIR`, `--scratch DIR`, `--out FILE`; `--device` (`cuda`), `--redis-url` (`redis://localhost:6379/15`), `--limit N` (unset; harness check, not a gate). Never point its Redis URL at valuable or production state. |
-| `python benchmarks/p10-index/capacity_e_r1.py` | required `--vectors DIR`, `--cgroup DIR`, `--out FILE`, `--samples JSONL`; `--copies` (6), `--http-port` (26333), `--grpc-port` (26334), `--api-key` (defaults to `FINGERPRINTER_INDEX__API_KEY`), `--container` (`qdrant-e-r1`), `--steady-s` (300), `--payload-fields K1,K2…` (query payload keys; default whole payload), `--score-threshold X` (query `score_threshold`), `--indexing-threads N` (HNSW/optimizer threads; default Qdrant auto), `--subset N` (unset; harness check only). This is a capacity experiment; review service/container state before execution. |
-| `python benchmarks/p10-index/m3_live.py` | required `--data DIR`, `--vectors DIR`, `--out FILE`; `--soak`, `--soak-limit N`, `--drop-rebuild`, `--rerun-all`, `--rerun-targets`, `--exact-rerun`. This mutates live P10 index/match state and is not a routine verification command. |
+`python -m fingerprinter ops serve` (container role `ops`) is a small HTTPS
+server (standard library only) that Control Center's *Targets* page talks to.
+It uses the same code and audit rows as the CLI (`TargetManager`,
+`P10System`), so the dashboard and `fpctl cli target ...` cannot disagree.
 
-The P10 helper scripts and benchmarks require phase-specific datasets and
-may create/delete Qdrant collections, containers, or derived index state.
-They do not establish that the P10 M3 gate has passed. Check each phase
-validation document and isolate all services before using them.
+| Endpoint | Scope | Does |
+|---|---|---|
+| `GET /v1/health` | read | liveness |
+| `GET /v1/targets`, `GET /v1/targets/{id}` | read | the CLI's `target list` / `target show` (envelopes and audit omitted) |
+| `POST /v1/targets?title=&kind=&release_year=&alias=&target_id=` | write | body = the media file (streamed to the scratch volume, removed afterwards); same as `target register`; `title` is required (max 200 characters), `alias` may repeat |
+| `POST /v1/targets/{id}/retire` with `{"reason": ...}` | write | `target retire` |
+| `DELETE /v1/targets/{id}?confirm={id}` | write | `target purge` (needs the confirmation) |
+| `GET /v1/index` | read | `index status` plus Qdrant collections (points, status, indexed vectors) |
+| `GET /v1/matches/summary`, `GET /v1/matches?target_id=` or `?content_id=` | read | `match summary` / `match show`; every row carries `confidence: unavailable` and `publication: held` while the P10 calibration gate is open. There is no publish endpoint. |
 
-The pytest config sets `pythonpath=["."]` and `testpaths=["tests"]`; tests
-are pytest tests, not all tests are safe to run against arbitrary services.
-`tests/conftest.py` defaults to `FINGERPRINTER_TEST_REDIS_URL` or DB 15 and
-flushes that database before and after each test. Use a disposable Redis
-instance/db; do not run tests while it contains data. P9 integration tests
-are enabled with `RUN_P9_INTEGRATION=1` (set by `scripts/p9-env.sh`) and
-P10 integration tests with `RUN_P10_INTEGRATION=1` (set by
-`scripts/p10-env.sh`). Those helpers target specially named test resources;
-read them before sourcing and never point them at production. `RUN_P9_SLOW=1`
-enables large scratch-data tests. Most tests use synthetic/generated
-fixtures; benchmark data can include licensed media and should stay in
-approved locations.
-
-**Verified here:** `python -m fingerprinter --help` and
-`python -m target.cli --help` exited successfully. No test suite, model
-inference, backend integration, benchmark, or GPU path was run for this
-documentation task. For new failures, use `python -m pytest PATH::TEST -q`;
-exit 0 is pass, nonzero is failure, and `-ra` reports skips/xfails where
-configured. Pytest output/artifacts are emitted to the terminal/cache unless
-the selected script explicitly writes results.
+Authentication is `Authorization: Bearer <token>`. The token file
+(`/run/cc-inputs/ops-tokens.json`, written by Control Center) holds only
+SHA-256 hashes and the scopes `ops:read` / `ops:write`. The TLS files
+`ops.pem` / `ops.key` come from the same directory; `--no-tls` is for tests.
+The port is `FP_OPS_PORT` (default 18766). Uploads larger than
+`FP_OPS_MAX_UPLOAD_BYTES` (16 GiB) are refused; they are staged in
+`FP_OPS_UPLOAD_DIR`, else the scratch directory, else the system temporary
+directory. Typed refusals return 400, or 409 when the message says something
+already exists.
 
 ## Troubleshooting
 
@@ -743,12 +716,11 @@ python -m fingerprinter publisher status
 python -m fingerprinter index status
 python -m fingerprinter match summary
 
-# Tests/benchmarks (isolated resources; see safety notes)
+# Tests (isolated resources; see safety notes)
 python -m pytest tests/test_crash_recovery.py -q
 python -m pytest tests/v2 -q
 python -m pytest tests/p10 -q
-python -m benchmarks.bench_embedding
 ```
 
-For a clean install, see [installation.md](installation.md). More historical
-design and phase evidence is linked from [the README](README.md).
+For a clean install, see [installation.md](installation.md); for containers,
+[docs/docker.md](docs/docker.md).

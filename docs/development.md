@@ -1,72 +1,39 @@
 # Development
 
+Development of this repository is paused; this guide describes the code as it stands.
+
 ## Repository structure
 
 ```text
-acquisition/    HTTP(S) media download, SSRF guard, ffprobe validation
-embedding/      DINOv2 model wrapper, frame extraction, embedding config
-matching/       Segment matching, aggregation, matcher config/thresholds
-target/         Target identity/registry, embedding caches (local + shared),
-                 build-on-miss lock, versioning
-integration/    Crawler-facing submission API: candidates, idempotency,
-                 backpressure, outcome lookup
-work_queue/     Redis Streams job/result contract: keys, schemas,
-                 producer, state, results
-worker/         Production worker: fingerprint_worker.py (claim/lease/
-                 retry engine), main.py (process entrypoint),
-                 matching_handler.py / acquisition_handler.py (pipeline
-                 wiring), observability.py (Phase 13C)
-tests/          pytest suite (unit + integration, real Redis + ffmpeg)
-benchmarks/     Manual, non-pytest performance benchmarks (see
-                 docs/benchmarks.md) + their saved results
-docs/           This documentation tree
-old/            The pre-Redis-architecture prototype. Research/reference
-                 material only — explicitly not refactored into
-                 production (see docs/design/design-proposal-1.md).
-                 Not imported by, and has no bearing on, anything under
-                 the directories above.
+acquisition/    SSRF-guarded HTTP(S) download, ffprobe validation              (V1)
+embedding/      DINOv2 model wrapper, frame extraction, embedding config      (V1)
+matching/       Segment matching, aggregation, matcher config/thresholds      (V1)
+target/         Target identity/registry, local + shared caches, build-on-miss lock, `target.cli` (V1)
+integration/    Producer-facing submission API: candidates, idempotency, backpressure, outcome lookup (V1)
+work_queue/     Redis Streams job/result contract: keys, schemas, producer, state, results (V1)
+worker/         `main.py` (entrypoint), `fingerprint_worker.py` (claim/lease/retry engine),
+                `matching_handler.py` / `acquisition_handler.py`, `observability.py`   (V1)
+fingerprinter/  V2 encoder, representation registry, target manager, P10 index/matcher, `opsapi.py`
+docker/app/     Dockerfile and `fpctl.py`, the container entrypoint
+deploy/qdrant/  stand-alone Qdrant compose file for development
+scripts/        `p9-env.sh`, `p10-env.sh` (test environments)
+tests/          pytest suites: V1, `v2/`, `p10/`, `container/`
+benchmarks/     only files that tests and `match params-register` still read
+docs/           architecture and operations documents
 ```
 
-Each production package (`acquisition/`, `embedding/`, `matching/`,
-`target/`, `integration/`, `work_queue/`, `worker/`) is documented at the
-module level in its own `.py` files — read the module docstrings before
-the phase docs; they describe *current* behavior, where a phase doc
-describes the history of *how it got that way*.
+Each production package is documented at module level in its own `.py` files; read the module
+docstrings first, they describe current behaviour.
 
-## Architecture documentation
+## Documentation map
 
-- [`docs/architecture/system-architecture.md`](architecture/system-architecture.md)
-  — the current system, end to end. Start here.
-- [`docs/architecture/phase-13-production-hardening.md`](architecture/phase-13-production-hardening.md),
-  [`phase-13d-multi-host-target-cache-audit.md`](architecture/phase-13d-multi-host-target-cache-audit.md),
-  [`phase-13d-distributed-target-artifacts.md`](architecture/phase-13d-distributed-target-artifacts.md),
-  [`phase-13e-health-summary-interval-fix.md`](architecture/phase-13e-health-summary-interval-fix.md)
-  — the most recent phase's audit + implementation + a follow-up fix.
-  Read these for *why* the current production-hardening decisions were
-  made, and for the exact wording of what is and isn't validated.
-- [`docs/architecture/phase-12-crawler-fingerprinter-integration.md`](architecture/phase-12-crawler-fingerprinter-integration.md)
-  — the crawler integration boundary decision referenced from
-  `system-architecture.md`, §9.
-- [`docs/architecture/phase-11-performance-benchmarks.md`](architecture/phase-11-performance-benchmarks.md)
-  — the CPU-thread-oversubscription investigation behind
-  `TORCH_NUM_THREADS`'s default, and the benchmark methodology
-  `docs/benchmarks.md` extends.
-- [`docs/architecture/phase-10-multi-technique-aggregation.md`](architecture/phase-10-multi-technique-aggregation.md)
-  — the matching handler and result aggregation.
-- [`docs/architecture/history/`](architecture/history/) — phases 1-9
-  (Redis job contract, lease/crash recovery, retry/backoff, result
-  contract, media acquisition, target management, DINOv2 embedding,
-  video representation investigation, temporal matching). Preserved for
-  their reasoning; describes each concept as it was *first* built, not
-  necessarily its current final shape — cross-check against
-  `system-architecture.md` and the current source for what's still true.
-- [`docs/design/design-proposal-1.md`](design/design-proposal-1.md) —
-  the founding architecture proposal this entire project was built from.
-  Still the governing reference for what is deliberately excluded from
-  production (SQLite as a queue, direct crawler Python imports,
-  shared-filesystem assumptions between the two repositories).
+- [`../README.md`](../README.md): overview and status.
+- [`../installation.md`](../installation.md), [`../usage.md`](../usage.md): install and operate.
+- [`architecture/system-architecture.md`](architecture/system-architecture.md): the V1 system end to end.
+- [`v2-encoder.md`](v2-encoder.md), [`p10-matcher.md`](p10-matcher.md): the V2 encoder and P10 matcher.
+- [`docker.md`](docker.md): the container image, compose files and `fpctl`.
 
-## Conventions established across phases
+## Conventions
 
 These are load-bearing conventions, not style preferences — later code
 depends on earlier code following them:
@@ -122,17 +89,13 @@ Prerequisites: a **disposable** Redis on port 16380 (the test default is now `re
 `tests/conftest.py` aborts the run if `FINGERPRINTER_TEST_REDIS_URL` points at port 6379 or 16379 (system / dev-stack Redis;
 WP1 Run 3 incident A-10). `ffmpeg`/
 `ffprobe` on `PATH`, and the DINOv2 model weights pre-cached locally
-(`local_files_only=True` — see `docs/installation.md`). No network access
+(`local_files_only=True` — see [`installation.md`](../installation.md)). No network access
 is required or attempted by the test suite itself once weights are
 cached.
 
-Current baseline on this repository (this documentation pass, single
-run): **369 passed, 0 failed, 0 skipped**, wall time ~55s (CPU-only
-torch). If you see a different total after a fresh `pip install`, that's a
-signal something in your environment differs from the one this baseline
-was recorded against — check Redis reachability and cached model weights
-first. Wall time varies by hardware/device (`EMBEDDING_DEVICE`); the count
-should not.
+The suite is large; check the pass/fail result of your own run rather than a quoted total. The V2 (`tests/v2`) and P10
+(`tests/p10`) suites need `antipiracy-contracts` from `../crawler2/contracts`, and their integration tests need the
+Crawler V2 stack (see [`v2-encoder.md`](v2-encoder.md) and [`p10-matcher.md`](p10-matcher.md)).
 
 Run a single file or test:
 
@@ -167,7 +130,6 @@ python -m pytest tests/test_worker_observability.py -k health_summary -q
 
 - **A new matching technique** (audio, pHash, watermark, ...) folds into
   `matching.aggregation.combine()` as an additional evidence entry — see
-  `docs/architecture/phase-10-multi-technique-aggregation.md` and
   `matching/aggregation.py`'s module docstring for the seam this was
   built to support. It does not require changing the job/result schema.
 - **A new storage backend** (e.g. S3-compatible object storage in place
@@ -185,7 +147,5 @@ python -m pytest tests/test_worker_observability.py -k health_summary -q
 
 Anything that changes an environment variable, a Redis key, a default
 value, or a public function signature referenced from `docs/` should
-update the corresponding doc in the same change — this documentation
-pass verified every flag/env-var/default against source as of
-`git rev-parse HEAD` at the time it was written; keep it that way rather
-than letting it drift back out of sync.
+update the corresponding doc in the same change — keep the docs in
+step with the source.

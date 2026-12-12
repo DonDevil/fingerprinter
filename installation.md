@@ -13,7 +13,7 @@ are not shared.
 | P9 CPU encoder | Consume Crawler V2 encode events and publish representations | Implemented; requires shared Crawler V2 backend/contracts and runtime profile |
 | P9 GPU encoder | CUDA encoding | Code and phase validation exist; production deployment not established; only run after real GPU/runtime check |
 | P10 matcher | Qdrant-backed matching of P9 representations | Implemented but M3 not passed; not production-ready |
-| Docker | Qdrant development index only | `deploy/qdrant/compose.yaml`; no all-in-one Fingerprinter app image/Compose stack |
+| Docker | Everything in one image (`fingerprinter-app`): V2 roles, P10 matcher, optional V1 worker | `docker-compose.yml`, `docker-compose.worker.yml`; see [docs/docker.md](docs/docker.md). `deploy/qdrant/compose.yaml` is a stand-alone Qdrant for development |
 
 ## System prerequisites
 
@@ -24,8 +24,8 @@ are not shared.
 - Git, pip, and a Python 3.12 virtual environment.
 - `ffmpeg` and `ffprobe` for V1 acquisition/decode and P9 media processing.
 - Redis for V1 and P9. P9 additionally requires ScyllaDB, MinIO, and the
-  shared `antipiracy-contracts` package. The repository supplies no Redis,
-  ScyllaDB, or MinIO Compose services of its own.
+  shared `antipiracy-contracts` package. `docker-compose.yml` (profile `backends`) bundles Redis, ScyllaDB, MinIO and Qdrant for
+  self-hosting; a native install needs them supplied separately.
 - DINOv2 model snapshot in Hugging Face cache. P9 defaults to local-files-only
   model access; install/download once before offline runtime.
 - For P10, Qdrant 1.15.1 dev service and protected API key.
@@ -281,8 +281,8 @@ documentation task.
 
 ## Tests and safe recovery
 
-Before tests, read [usage.md](usage.md#tests-and-benchmarks). V1 test fixtures
-flush Redis DB 15 before and after each test; set
+Before tests, read [usage.md](usage.md#tests). V1 test fixtures
+flush Redis DB 15 (default URL `redis://127.0.0.1:16380/15`) before and after each test; set
 `FINGERPRINTER_TEST_REDIS_URL` to a disposable Redis DB, never a production
 or valuable database. P9/P10 service tests use dedicated configuration and
 may write/drop test-specific keyspaces or collections. Do not run them

@@ -53,8 +53,10 @@ container runs; it contains no fingerprinting logic.
 | `fpctl status` | the same document, pretty |
 | `fpctl cli …` | `python -m fingerprinter …` with the container's environment (your operator console: `docker compose exec fingerprinter fpctl cli --json intake status`) |
 
-Roles: `intake`, `scheduler`, `encoder`, `reconciler`, `matcher`, `matcher-reconcile`, `v1-worker`; groups: `core`
-(intake + scheduler + encoder + reconciler) and `full` (core + matcher + matcher-reconcile).
+Roles: `intake`, `scheduler`, `encoder`, `reconciler`, `matcher`, `matcher-reconcile`, `ops`, `v1-worker`; groups: `core`
+(intake + scheduler + encoder + reconciler) and `full` (core + matcher + matcher-reconcile). `ops` is the
+[operations API](../usage.md#operations-api) for Control Center's Targets page; it is in no group and is started only
+by Control Center (token and TLS files in `/run/cc-inputs`).
 
 **Exit-code policy** (the encoder's exit codes are in [`v2-encoder.md`](v2-encoder.md) §5):
 
@@ -87,7 +89,7 @@ docker compose exec fingerprinter fpctl status
 
 | Profile | Contents |
 |---|---|
-| `backends` | Redis 7.4 (password), Scylla 6.2, MinIO, Qdrant 1.15 (API key): the same pinned images as crawler2 and the fingerprinter's index stack; ports published to `${BACKEND_BIND:-127.0.0.1}` only |
+| `backends` | Redis 7.4 (password), Scylla 6.2, MinIO, Qdrant 1.15 (API key): the same pinned images as crawler2 and the fingerprinter's index stack; published to `${BACKEND_BIND:-127.0.0.1}` only, on host ports 26379 (Redis), 29042 (Scylla), 29000 (MinIO) and 26333 (Qdrant) unless `*_HOST_PORT` overrides them |
 | `single` | `init` + one `fingerprinter` container with `FP_SINGLE_ROLES` (default `full`) |
 | `split` | `init` + `intake`, `scheduler`, `reconciler`, `encoder`, `matcher`, `matcher-reconcile`, each its own container (`docker compose up -d --scale encoder=3`; give each a distinct `FP_HOST_ID` only if they are on different hosts, see §5) |
 
@@ -103,8 +105,8 @@ publishes `events:encode.requested.v1` there and the fingerprinter reads it, and
 container (add it to the service's `environment:`). The compose files expose the ones that differ per
 deployment. Secrets may be given as `<NAME>_FILE=/path` (read at start). Empty values mean "not set".
 
-New in this change: `scylla.username/password/tls_enabled/tls_ca_file/tls_server_name` and `redis.username`
-(Scylla `PasswordAuthenticator`, TLS, Redis ACL users); the bundled Scylla runs without authentication, like crawler2's
+Security settings: `scylla.username/password/tls_enabled/tls_ca_file/tls_server_name` and `redis.username`
+(Scylla `PasswordAuthenticator`, TLS, Redis ACL users). The bundled Scylla runs without authentication, like crawler2's
 development stack.
 
 ## 4. `fpctl init` (bootstrap)
@@ -120,7 +122,7 @@ is visible; otherwise *skipped* — run `fpctl init` once on a GPU host); 5. `sp
 `index rebuild --promote` for both roles (disable with `FP_ENABLE_MATCHER=0`).
 
 The first `intake init --from-start` is the choice that loses no crawler events; `from-now` records an intake gap
-that must be accepted or replayed ([`v2-encoder.md`](v2-encoder.md), crawler2 runbook §5).
+that must be accepted or replayed ([`v2-encoder.md`](v2-encoder.md), [crawler2 operations runbook](../../crawler2/docs/architecture/fingerprinter-encoder.md)).
 
 ## 5. Distributed: more encoders on other machines
 
@@ -145,7 +147,7 @@ Three channels, all read-only, none needing a route into the container:
    (`health_output`, `health_checked_at`). Master Control parses it and serves it as `GET
    /api/v1/workgroups/{id}/services/{sid}/app-status` (two-step poll like the logs); the dashboard shows it under the service.
 2. **Logs** → `docker logs` → host agent `docker.logs` (JSON lines from the roles and from `fpctl`).
-3. **HTTP** on `:9121` (published to loopback by the compose files): `/healthz` (200/503, no auth), `/status` (the same
+3. **HTTP** on `:9121` (the compose files publish it to loopback as host port `FP_STATUS_HOST_PORT`, default 19121): `/healthz` (200/503, no auth), `/status` (the same
    document), `/metrics` (Prometheus: every role's `fingerprinter_*` metrics (roles listen on loopback ports `FP_METRICS_PORT`=9130 and up, internal to the container) with a `role` label, plus `fpctl_up`,
    `fpctl_child_up`, `fpctl_uptime_seconds`). Set `FP_STATUS_TOKEN` to require `Authorization: Bearer …` for the last two.
 
@@ -193,8 +195,27 @@ URL/API key and a collection prefix, `FINGERPRINTER_HOST_ID` = the **host's name
 * A **private-CA Scylla TLS** setup needs the CA file inside the container; Control Center does not deliver one yet (system trust store only).
 * The Qdrant collection prefix must match `^[a-z][a-z0-9]{0,15}$`; Control Center reduces the workgroup's collection name to that.
 * `fpctl` cannot change the encoder's settings at run time; changing `FINGERPRINTER_*` means recreating the container.
-* The V1 worker role (`v1-worker`) needs `REDIS_URL` and the V1 configuration of [`usage.md`](usage.md); it is included for completeness and has no status beyond process facts.
+* The V1 worker role (`v1-worker`) needs `REDIS_URL` and the V1 configuration of [`usage.md`](../usage.md); it is included for completeness and has no status beyond process facts.
 
-## 10. Verification performed
+## 10. What has been verified
 
-See the final section of the change's notes in `docs/docker-verification.md`.
+Verified on laptops (no GPU in the first run), with a throw-away compose project and with Control Center on two machines:
+
+| Check | Result |
+|---|---|
+| Image build with the digest-pinned base, lock file and baked model | passed |
+| `fpctl init` on empty backends, and a second time (idempotent) | passed; `admit_cuda` skipped without a GPU |
+| Shape **single** and shape **split** from clean volumes | healthy; `/healthz`, `/status`, `/metrics` answer; health-check JSON visible in `docker inspect` |
+| End-to-end encode of a 12 s clip in both shapes | request reached READY |
+| SIGTERM on an idle container | exit 0 in 2 s |
+| `tests/container` (`fpctl` exit-code policy, hold on 78, SIGTERM forwarding, status server and token, metrics merge, stale health check) | passed |
+| Image moved between machines (`docker save` / `docker load`), Control Center *Initialize fingerprinter* and *Start* on the second host with authenticated Scylla | passed |
+| A real encode (5 s public clip) through the deployed service | outcome `done` on CPU; a representation row exists; the index reserved one point |
+| GPU encoder service (`device=cuda`, RTX 2050) on the second host, same workgroup | healthy, calibrated, backed off cleanly on out-of-memory; a third clip encoded on the GPU in 1.0 s |
+| `fpctl init` with the GPU requested (RTX 3050) | `admit_cuda` done |
+
+Not verified: the crawler-to-fingerprinter hand-off in containers; the V1 worker role; draining an encoder with work in
+flight; result publishing back to crawler2 (publishers hold while no `media-registry` consumer group exists); Scylla
+TLS against a real secured node. Stopping an all-in-one container also stops its intake and scheduler, so a separate
+encoder alone does not drain the queue. The container's SSRF guard blocks private LAN addresses, so a real encode needs a
+public URL (the dashboard does not expose `FINGERPRINTER_ACQUIRE__SSRF_ALLOW_CIDRS`).

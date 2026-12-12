@@ -3,11 +3,14 @@
 Local guide for developing, testing and running the P10 matcher: the
 derived vector index (Qdrant), matching in both directions with ANN
 candidate reduction and temporal verification, index generations, the
-mutation/recovery protocol and the P10 reconciler. The design of record and
-all evidence are in [`phases/p10-vector-index-matcher/`](phases/p10-vector-index-matcher/README.md);
-executed results are only in its `validation.md` §13.
+mutation/recovery protocol and the P10 reconciler.
 
-**Status (2026-10-21, after the exit-gate resolution pass): implemented; 148 integration/unit tests pass on the real stack; M3 not passed** (gates and evidence: `validation.md` §11, §13; owner decisions: `decisions.md` §6, §6.1).
+**Status:** implemented; the unit and integration suites (`tests/p10`) pass against the real
+stack. **The M3 exit gate is not passed:** level-5 equivalence recall fails (0.933 against 1.0),
+and capacity (E-R1), calibration and the V1 end-to-end comparison are blocked on hardware,
+labelled data or owner decisions. `match.found` publication is held and no technique version
+is calibrated. The same status holds for FP-05 (payload-field and score-threshold search
+optimisations, merged in code, E-R1 re-benchmark gate not met).
 
 ## 1. Boundaries
 
@@ -17,8 +20,7 @@ executed results are only in its `validation.md` §13.
   (`fingerprinter/p10db.py`), its own `stream_registry` row
   (`match.found.v1`) and `retire_guard(spec, 'p10-index')`.
 - No crawler2 code or contract changes; `match.found` 1.0 is used as is.
-- V1 (`matching/`, `worker/`, …) is untouched; it is run only as the
-  frozen baseline (`benchmarks/p10-index/v1_e2e_baseline.py`).
+- V1 (`matching/`, `worker/`, …) is untouched.
 
 ## 2. The index service (dev)
 
@@ -49,8 +51,7 @@ unknown `matching.equivalence_rule`). `matcher run` also refuses to start
 when a candidate floor exceeds the configured technique's `s_seg` (a floor
 above `s_seg` would drop confirmable pairs).
 
-Values changed by the 2026-10-18 exit-gate pass (validation §13.17–§13.19):
-`index.search_ef` 384 (minimum HNSW ef; with ef = k, queries inside dense
+Notable defaults: `index.search_ef` 384 (minimum HNSW ef; with ef = k, queries inside dense
 near-duplicate clusters missed their own neighbourhood), `matching.k_max_b`
 4096 (a target segment of a much-copied film has up to 3,208 true
 neighbours ≥ 0.70 at 19x; 512 saturated every direction-B run), and the
@@ -60,7 +61,7 @@ selects an immutable equivalence rule version (`equiv/v1` default,
 `equiv/v2` registered; links of a non-v1 rule are keyed
 `<technique>+<rule>`).
 
-Added by the 2026-10-21 pass (validation §13.26): `matching.lowinfo_max_attempts`
+`matching.lowinfo_max_attempts`
 (default 5) — consecutive failed low-information refreshes before the refresh
 row is BLOCKED (`fingerprinter_lowinfo_refresh_failures_total`); the filter
 itself stays disabled (`matching.lowinfo_enabled = false`).
@@ -72,85 +73,47 @@ cd ~/anti_piracy/fingerprinter
 env/bin/python -m pytest -p no:cacheprovider tests/p10 -q          # unit tests only (integration skip)
 . scripts/p10-env.sh                                                # crawler2 stack + dev Qdrant
 env/bin/python -m pytest -p no:cacheprovider tests/p10 -q          # unit + integration against the real pinned services
-P10_EVIDENCE_DIR=benchmarks/p10-index/results/evidence env/bin/python -m pytest -p no:cacheprovider tests/p10 -q
 ```
 
 `scripts/p10-env.sh` uses keyspace `fingerprinter_it_p10`, Redis prefix
 `fpit10:` and buckets `fp-it10-*`; every test wipes that keyspace, uses its
 own collection prefix (`index.collection_prefix`) and deletes the Qdrant
 collections it created. Several deployments may share one Qdrant instance
-only with distinct `FINGERPRINTER_INDEX__COLLECTION_PREFIX` values (design
-§20 N-14); the capacity ledger assumes one deployment per instance.
+only with distinct `FINGERPRINTER_INDEX__COLLECTION_PREFIX` values; the capacity ledger assumes one deployment per instance.
 
-## 5. Benchmarks
+## 5. Evaluation harness
 
-| Script | Purpose |
-|---|---|
-| `benchmarks/p10-index/v1_e2e_baseline.py` | I-1 (a): the V1 worker handler end to end on L-PAIRS |
-| `benchmarks/p10-index/tune_eval.py` | I-1 (b–d): nested film-grouped tuning, calibration, lowinfo oracle comparison |
-| `benchmarks/p10-index/capacity_e_r1.py` | E-R1: capacity boundary on a dedicated `qdrant-e-r1` container (isolated venv) |
-| `benchmarks/p10-index/corpus.py` | L-PAIRS / N-SOAK populations, film folds, Wilson intervals |
-| `benchmarks/p10-index/m3_live.py` | I-5: ingest through P9, index, production matcher, nested evaluation on live candidates, `--drop-rebuild` (`--exact-rerun`: every task re-run with brute-force search, harness-only), `--soak [--soak-limit N]`, `--rerun-targets`, `--rerun-all` (dedicated `*_m3` keyspace) |
-| `benchmarks/p10-index/ann_recall.py` | §4: segment recall@k, per-query latency, media-level candidate recall in both directions (ANN vs exact, provenance-relevant subjects) |
-| `benchmarks/p10-index/direction_b_neighbours.py` | §6/§13.18: exact neighbour counts per target segment at base/10x/19x; floor comparison with 2.1 |
-| `benchmarks/p10-index/e_r1_diag.py` | §13.20: which reads make a query slow (rescore × payload at lowered memory caps), dedicated `qdrant-e-r1d` container |
-| `benchmarks/p10-index/make_eset.py`, `eset_eval.py`, `p8_set.py` | §8: E-SET (and the disjoint E-TUNE with `--avoid`), offline/live equivalence (configured rule), P8's 6 s set |
-| `benchmarks/p10-index/equiv_tune.py` | §13.19: equivalence-only segment parameters tuned on E-TUNE, evaluated once on E-SET |
-| `benchmarks/p10-index/equiv_density.py` | §13.27: coverage bound of equivalence misses and a denser-sampling test spec (`--encode-all`, `--grid`: tune on E-TUNE, one held-out E-SET evaluation); writes only test vectors outside git |
+The P10 evaluation and capacity scripts (ANN recall, E-R1 capacity, equivalence tuning, M3 live run) were
+used to produce the gate evidence and are no longer kept here. Two result files remain because
+code and tests read them: `benchmarks/p10-index/results/tune-eval.json` (the calibration input of
+`match params-register`) and `benchmarks/p10-index/results/equiv-tune.json` (read by
+`tests/p10/test_verify.py`). Vector caches and per-pair logs live outside git in
+`~/anti_piracy/datasets/p10/`.
 
-Exact command lines are in `validation.md` §13. Vector caches, per-pair logs
-and per-second samples stay outside git in `~/anti_piracy/datasets/p10/`.
-
-### 5.1 FP-05 — payload fields returned by searches (approved trial, owner decision 2026-11-22)
-
-*What:* `SearchRequest.payload_fields` (new, default `None` = whole payload as before). `QdrantIndex.search_batch` sends
-`with_payload: [<keys>]` instead of `true` when it is set. Candidate search (`candidates.py`) requests
-`CANDIDATE_PAYLOAD_FIELDS = rep, cid, trep, tid, tver, seq, k, spec, lowinfo`; the low-information witness enumeration
-(`lowinfo.py`) requests `LOWINFO_WITNESS_FIELDS = tid, trep, tver, k`. *Why:* E-R1 diagnostics (§13.20) showed payload
-retrieval as the large per-query cost (all pre-2026-11-22 E-R1 runs were on a USB HDD; the first SSD-class runs are the A15 ones in `crawler2/docs/benchmarks/wp1/followup-a15.md`). *Previous:* every hit returned all 11 stored keys (also `t`, `lowinfo_rev`). *New:* only
-the keys listed above are returned; `t` and `lowinfo_rev` are not read by any search consumer. *Unchanged:* stored payloads,
-collection/index configuration, `index.max_points` (250,000), similarity/acceptance thresholds, the E-R1 gate, `scroll` and
-`retrieve` (still full payload). Missing keys are tolerated (`payload.get`, `or {}`). *Production config:* none changed; the
-default for other callers is unchanged. *Tests:* `tests/p10/test_fp05_payload_fields.py`. *Status:* **FP-05 stays open** until the
-E-R1 rebenchmark (`capacity_e_r1.py --payload-fields …`, same gate) passes; results in
-`crawler2/docs/benchmarks/wp1/followup-a15.md`. Methodology note: E-R1 queries over gRPC (`qdrant-client`), production
-`vindex.py` uses REST — a known difference, not changed here.
-
-### 5.2 FP-05 step 2 — floor pushed into Qdrant; CPU reserved for search during rebuild (2026-11-23)
-
-*Previous:* candidate searches fetched `limit` hits (with payload) and the grouping discarded those below `policy.floor`; the E-R1
-rebuild phase let Qdrant use both container CPUs for HNSW building. *New:* (a) `candidates.py` sends
-`score_threshold=policy.floor` (field already in `SearchRequest`/`vindex.py`), so Qdrant returns, and reads payload for, only hits at/above the floor.
-Recall is unchanged: the grouping already `break`s at the first hit below the floor, and the escalation test
-`len(h) >= k and h[-1].score >= floor` is equivalent (all returned hits are ≥ floor). `hits` in the stats/`P10_ANN_HITS` now counts only hits
-≥ floor (it equals `hits_above_floor`). (b) E-R1 harness only (no production default changed): optional `--score-threshold`,
-`--indexing-threads N` (HNSW `max_indexing_threads` and optimizer `max_optimization_threads`). *Evidence:* idle screening at 1× (2 workers × 5 q/s,
-60 s, 2 reps): payload on disk vs `on_disk_payload=false` identical (steady p95 9.7–10.0 vs 9.8–10.0 ms) → the payload cost (≈3.5 ms of ≈7 ms per 100-hit query)
-is per-point CPU work, not I/O; `no payload` p95 3.9 ms; the 0.6 floor removes only ≈10 of 100 hits on this workload (89.7 hits ≥ 0.6) so (a) is worth ≈0.3–0.6 ms.
-*Trade-off:* (b) halves rebuild build parallelism (ingest+green unchanged within noise at 1×: 47.5 s + 6 s). *Tests:*
-`tests/p10/test_fp05_payload_fields.py::test_candidate_search_pushes_the_policy_floor…` (fake index emulating the threshold; asserts threshold sent, escalation 4→8, candidates), live
-`test_r24_qdrant_semantics.py` (threshold semantics, 11 passed with the dev Qdrant). *Rollback:* revert the one-line `score_threshold=` argument; no data migration (stored payloads and collections unchanged).
-*Status:* **FP-05 EXIT GATE NOT MET** — results and the remaining bottleneck in `crawler2/docs/benchmarks/wp1/followup-a15.md` §5.1. Baseline pin and the two planned investigations (A: sidecar subject map, B: rebuild memory — neither implemented): `workspace/benchmarks/fp05/` (sibling repository `../workspace`).
+Search-side optimisations in the code (FP-05): candidate searches request only the payload keys they use
+(`SearchRequest.payload_fields`; `CANDIDATE_PAYLOAD_FIELDS`, `LOWINFO_WITNESS_FIELDS`) and push the policy floor into
+Qdrant as `score_threshold` (`candidates.py`). Stored payloads, collection configuration and
+`index.max_points` (250,000, provisional) are unchanged. Tests: `tests/p10/test_fp05_payload_fields.py`.
 
 ## 6. Modules
 
-| Module | Responsibility (design §) |
+| Module | Responsibility |
 |---|---|
-| `vindex.py` | `VectorIndex` protocol, `QdrantIndex` REST adapter, point ids, seq-bounded filters, typed errors (§4) |
-| `p10db.py` | P10 tables, additive columns (§5) |
-| `p10ctx.py` | shared context, subjects, the one liveness predicate, SHA-verified artifact LRU (§4.2, §12.9 C) |
-| `generations.py` | generation state machine, reader pointer (static column), promotion batch, build lease (§12.4) |
-| `capacity.py` | capacity ledger: reservation before writes, rebuild admission batch, audit (the only lowering path) (§13.3) |
-| `indexing.py` | mutation protocol with pre-count, builder / catch-up / validation / manifest digests, verification pass, DRAINING retirement (§12.2–§12.6) |
-| `recovery.py` | `index_repairs` occurrences, repair, run bumps, close/resolve, `recovery_open` / `recovery_unresolved`, `settled` (§12.10) |
-| `candidates.py` | pinned search step with deadline, adaptive k, per-hit exclusion, grouping, caps, saturation (§7, §11.1) |
-| `verify.py` | `temporal/v2`, `equiv/v1` (§8, §10) |
-| `confidence.py` | immutable technique versions, calibration status, confidence (§9.1–§9.2) |
-| `lowinfo.py` | `lowinfo/v1` records, usable-flag check, refresh, full recomputation — implemented, **not enabled** (§7.3) |
-| `matching.py` | run-fenced tasks, due index/queue, run steps, match/equivalence commits via intents, held `match.found` (§6, §9, §10, §11) |
-| `discovery.py` | hint reader, `reps` and `targets` backstop scans (§6.1) |
-| `p10system.py` | wiring, P10 reconciler passes, `matcher run` loop, `index init/drop`, status (§12.6) |
-| `p10cli.py` | operator commands (§14) |
+| `vindex.py` | `VectorIndex` protocol, `QdrantIndex` REST adapter, point ids, seq-bounded filters, typed errors |
+| `p10db.py` | P10 tables, additive columns |
+| `p10ctx.py` | shared context, subjects, the one liveness predicate, SHA-verified artifact LRU |
+| `generations.py` | generation state machine, reader pointer (static column), promotion batch, build lease |
+| `capacity.py` | capacity ledger: reservation before writes, rebuild admission batch, audit (the only lowering path) |
+| `indexing.py` | mutation protocol with pre-count, builder / catch-up / validation / manifest digests, verification pass, DRAINING retirement |
+| `recovery.py` | `index_repairs` occurrences, repair, run bumps, close/resolve, `recovery_open` / `recovery_unresolved`, `settled` |
+| `candidates.py` | pinned search step with deadline, adaptive k, per-hit exclusion, grouping, caps, saturation |
+| `verify.py` | `temporal/v2`, `equiv/v1` |
+| `confidence.py` | immutable technique versions, calibration status, confidence |
+| `lowinfo.py` | `lowinfo/v1` records, usable-flag check, refresh, full recomputation — implemented, **not enabled** |
+| `matching.py` | run-fenced tasks, due index/queue, run steps, match/equivalence commits via intents, held `match.found` |
+| `discovery.py` | hint reader, `reps` and `targets` backstop scans |
+| `p10system.py` | wiring, P10 reconciler passes, `matcher run` loop, `index init/drop`, status |
+| `p10cli.py` | operator commands |
 
 ## 7. Operating the matcher
 
@@ -160,7 +123,7 @@ First-time setup of a keyspace that already has the P9 schema and a default spec
 python -m fingerprinter matcher migrate                          # P10 tables, match.found.v1 registry row (held), ledger
 python -m fingerprinter match params-register --version 2.1 --from benchmarks/p10-index/results/tune-eval.json
 python -m fingerprinter index init --spec <spec digest>          # retire_guard(spec, 'p10-index')
-python -m fingerprinter index rebuild --spec <digest> --role target --promote   # target role first (§12.7)
+python -m fingerprinter index rebuild --spec <digest> --role target --promote   # target role first
 python -m fingerprinter index rebuild --spec <digest> --role media --promote
 ```
 
@@ -212,4 +175,4 @@ content or credentials are logged.
 - *`index check` reports a manifest mismatch*: the generation differs from the artifacts; rebuild (a new generation number), never edit points by hand.
 - *Rebuild stays CATCHING_UP with `CAPACITY_BLOCKED` and `blocked_rows`*: subjects beyond the generation's admission could not reserve ledger capacity; free capacity (retire an old generation, `index drop --generation`, let the audit run) and rerun the build — never promoted with blocked rows.
 - *`lowinfo` refresh BLOCKED*: it failed `matching.lowinfo_max_attempts` times in a row (it is still retried); read `last_error`, fix the index/storage cause, or run `lowinfo refresh --spec D`. Matching is unaffected while the filter is disabled.
-- *`match publish-held` refused*: the technique version is not CALIBRATED (2.1 is UNAVAILABLE, validation §13.3).
+- *`match publish-held` refused*: the technique version is not CALIBRATED (2.1 is UNAVAILABLE).
