@@ -69,7 +69,9 @@ def external_source(env: EventEnvelope[EncodeRequested], at: datetime) -> Source
         "first_event_id": str(env.event_id),
         "added_at": at.isoformat(),
     }
-    return Source("http:" + str(payload.source.locator.url), doc)
+    # Keyed by the link to download from: a refreshed link for the same media is a new source
+    # (the old one may have expired), where the identity locator would make it a duplicate.
+    return Source("http:" + payload.source.fetch_url, doc)
 
 
 def internal_source(bucket: str, key: str, size: int, sha256_hex: str, added_by: str) -> Source:

@@ -17,7 +17,7 @@ from fingerprinter.config import Settings
 from fingerprinter.errors import EncodeError
 from fingerprinter.objects import Objects
 from fingerprinter.requests import internal_source
-from fingerprinter.sources import Acquirer, referer_for
+from fingerprinter.sources import Acquirer, link_expired, referer_for
 from tests.v2.conftest import INTEGRATION, integration
 from tests.v2.helpers import request_env
 
@@ -226,3 +226,49 @@ def test_large_media_streamed_with_bounded_memory(web, tmp_path):
     grown_mib = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
     assert grown_mib < 200  # file + 64 MiB test buffer; acquisition itself streams in 1 MiB chunks
     json.dumps({"rss_growth_mib": grown_mib})
+
+
+def test_link_expired_reads_the_links_own_expiry():
+    assert link_expired("https://cdn.example/d.php?dl=x&exp=1000", now=2000)
+    assert not link_expired("https://cdn.example/d.php?dl=x&exp=3000", now=2000)
+    assert link_expired("https://cdn.example/d.php?exp=1000000000000", now=2_000_000_000)  # ms
+    assert not link_expired("https://cdn.example/v.mp4", now=2000)
+    assert not link_expired("https://cdn.example/d.php?exp=soon", now=2000)
+
+
+def test_a_refused_link_past_its_expiry_is_reported_as_expired_not_forbidden(web, tmp_path):
+    (web.httpd.root / "e.bin").write_bytes(b"x" * 100)
+    env = request_env(b"x" * 100, web.url("s403", "e.bin") + "?exp=1")
+    key, doc = _doc(env)
+    with pytest.raises(EncodeError) as e:
+        Acquirer(_settings(), None).acquire(key, doc, "0" * 64, tmp_path / "e")
+    assert e.value.failure.value == "source_expired" and not e.value.retryable
+    # the same refusal on a link whose expiry is still ahead stays a plain 403
+    env = request_env(b"x" * 100, web.url("s403", "e.bin") + "?exp=99999999999")
+    key, doc = _doc(env)
+    with pytest.raises(EncodeError) as e:
+        Acquirer(_settings(), None).acquire(key, doc, "0" * 64, tmp_path / "e2")
+    assert e.value.failure.value == "source_forbidden"
+
+
+def test_the_fetch_link_is_downloaded_and_keys_the_source(web, tmp_path):
+    from antipiracy_contracts.models.media import Media, MediaKind
+    from antipiracy_contracts.models.web import UrlRef
+
+    data = b"fresh" * 2000
+    (web.httpd.root / "g.bin").write_bytes(data)
+    env = request_env(data, "https://cdn.example/stable-identity")
+    payload = env.payload.model_copy(
+        update={
+            "source": Media.of(
+                UrlRef.of("https://cdn.example/stable-identity"),
+                MediaKind.VIDEO_FILE,
+                fetch=UrlRef.of(web.url("f", "g.bin")),
+            )
+        }
+    )
+    env = env.model_copy(update={"payload": payload})
+    key, doc = _doc(env)
+    assert key == "http:" + web.url("f", "g.bin")
+    got = Acquirer(_settings(), None).acquire(key, doc, hashlib.sha256(data).hexdigest(), tmp_path / "g")
+    assert got.size == len(data)

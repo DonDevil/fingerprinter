@@ -3,7 +3,7 @@
 # model facebook/dinov2-base @ f9e44c814b77203eaa57a6bdbbd535f21ede1415 (HF cache, files hashed in rt-1).
 annotated-doc==0.0.5
 annotated-types==0.8.0
-antipiracy-contracts==1.1.0  # installed from crawler2/contracts
+antipiracy-contracts==1.2.0  # installed from crawler2/contracts
 anyio==4.14.2
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.1.0

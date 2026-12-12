@@ -71,7 +71,7 @@ The two dependency files have different roles:
 cd ~/anti_piracy/fingerprinter
 env/bin/pip freeze > /tmp/before.txt
 env/bin/pip install -c /tmp/before.txt -r requirements-p9.txt
-env/bin/pip install ~/anti_piracy/crawler2/contracts      # antipiracy-contracts 1.1.0
+env/bin/pip install ~/anti_piracy/crawler2/contracts      # antipiracy-contracts 1.2.0
 ```
 
 The lock file alone does not reproduce `rt-1`. The runtime profile also pins

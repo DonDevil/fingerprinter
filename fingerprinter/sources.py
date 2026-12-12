@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 
 import requests
 from antipiracy_contracts.events.fingerprinting import EncodeFailure as F
@@ -52,6 +52,20 @@ class Acquired:
     source_key: str
     final_url: str | None = None
     redirects: int = 0
+
+
+_EXPIRY_PARAMS = ("exp", "expires", "expiry")
+
+
+def link_expired(url: str, now: float | None = None) -> bool:
+    """True when the link itself says (``exp=<epoch seconds>``) that it has run out."""
+    clock = time.time() if now is None else now
+    for key, value in parse_qsl(urlsplit(url).query):
+        if key.lower() in _EXPIRY_PARAMS and value.isdigit():
+            stamp = int(value)
+            stamp = stamp // 1000 if stamp > 10**11 else stamp  # milliseconds
+            return stamp <= clock
+    return False
 
 
 def referer_for(page: str | None, target: str) -> str | None:
@@ -114,7 +128,11 @@ class Acquirer:
                 )
 
     def _http(self, source_key: str, doc: dict[str, Any], digest_hex: str, dest: Path) -> Acquired:
-        url = str(doc["media"]["locator"]["url"])
+        media = doc["media"]
+        # The link to download from; ``locator`` is only the identity (contract 1.2: a time-limited
+        # link keeps its short-lived values in ``fetch``). Requests from older crawlers have none.
+        url = str((media.get("fetch") or media["locator"])["url"])
+        first_url = url
         page = (doc.get("referer") or {}).get("url")
         deadline = time.monotonic() + self.cfg.timeout_s
         hops = 0
@@ -145,6 +163,13 @@ class Acquirer:
                     F.SOURCE_UNREACHABLE, f"{type(exc).__name__}", retryable=True, scope="source"
                 ) from exc
             try:
+                if resp.status_code in (401, 403, 410) and link_expired(first_url):
+                    raise EncodeError(
+                        F.SOURCE_EXPIRED,
+                        f"http {resp.status_code}: the link's own expiry has passed",
+                        retryable=False,
+                        scope="source",
+                    )
                 location = resp.headers.get("location")
                 if resp.status_code in _REDIRECTS and location:
                     target = urljoin(url, location.strip())

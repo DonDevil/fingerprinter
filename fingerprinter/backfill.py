@@ -29,7 +29,7 @@ from fingerprinter.errors import FingerprinterError
 from fingerprinter.requests import IN_PROGRESS, PENDING, Requests, Source
 from fingerprinter.store import Store
 
-SOURCE_LOSS = {"source_unreachable", "source_forbidden"}
+SOURCE_LOSS = {"source_unreachable", "source_forbidden", "source_expired"}
 
 
 class BackfillError(FingerprinterError):
