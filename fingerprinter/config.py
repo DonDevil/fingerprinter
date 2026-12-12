@@ -31,12 +31,14 @@ class ScyllaConfig(_Section):
     local_dc: str | None = None
     request_timeout_s: float = 20.0
     username: str | None = None
-    """PasswordAuthenticator role (Control Center provisions Scylla with authentication). None = unauthenticated, as before."""
-    password: str | None = None
+    password: str | None = Field(default=None, repr=False)
+    """PasswordAuthenticator role (Control Center provisions Scylla with authentication). None = unauthenticated."""
     tls_enabled: bool = False
     tls_ca_file: str | None = None
-    """PEM bundle that signed the server certificate (None = system trust store)."""
+    """CA bundle for the server certificate. Verification (CERT_REQUIRED + hostname/IP check) is always on when TLS is
+    enabled; there is deliberately no switch to turn it off."""
     tls_server_name: str | None = None
+    """Name the certificate is checked against when the node is reached by an address the certificate does not carry."""
 
 
 class RedisConfig(_Section):
@@ -44,8 +46,8 @@ class RedisConfig(_Section):
     port: int = 6379
     db: int = 0
     username: str | None = None
-    """Redis 6+ ACL user. None = the default user (password only), as before."""
-    password: str | None = None
+    """ACL user (Redis 6+). Without it a password is sent for the ``default`` user, which an ACL deployment disables."""
+    password: str | None = Field(default=None, repr=False)
     prefix: str = "fp:"
     stream_prefix: str = "events:"
     socket_timeout_s: float = 10.0

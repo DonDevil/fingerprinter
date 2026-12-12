@@ -406,6 +406,17 @@ variables. Nested paths use `__`, e.g.
 no config file or `.env` loader. Code defaults are active unless overridden.
 Models are frozen, reject extra fields, and validate cross-field constraints.
 
+**Secured Scylla and Redis (credentials).** For a Scylla node with authentication and TLS set
+`FINGERPRINTER_SCYLLA__USERNAME`, `FINGERPRINTER_SCYLLA__PASSWORD`,
+`FINGERPRINTER_SCYLLA__TLS_ENABLED=true` and `FINGERPRINTER_SCYLLA__TLS_CA_FILE=<ca.pem>`. TLS verification
+(certificate chain and host/IP) is always on and cannot be disabled; a missing CA file is an error, not a plaintext
+fallback. For a Redis ACL user set `FINGERPRINTER_REDIS__USERNAME` with `FINGERPRINTER_REDIS__PASSWORD`; a password
+alone authenticates the `default` user, which an ACL deployment disables. Passwords are hidden from `repr`. Pass
+secrets through the environment or a 0600 env file, never on a command line. `migrate` no longer needs the
+`CREATE KEYSPACE` privilege when the keyspace exists, so a migrator role without it suffices. Least-privilege Redis
+user for the worker/queue/target path: see the crawler2 Phase 5 report (`benchmarks/p5-redis-acl`); the v2 event-bus
+path (`fp:*`, `events:*`) is not yet covered by a tested ACL.
+
 | Section | Fields (default) | Operational meaning |
 |---|---|---|
 | Root | `host_id=host-1`; `roles=intake,scheduler,encoder,reconciler`; `scratch_dir=var/scratch`; `scratch_max_bytes=20 GiB`; `orphan_grace_s=86400`; `retire_grace_s=604800`; `model_cache_dir=None`; `metrics_port=None`; `due_shards=16`; `intent_shards=16` | identity, role assignment, local scratch, cleanup, optional metrics. Orphan grace must exceed encoder attempt timeout. |
